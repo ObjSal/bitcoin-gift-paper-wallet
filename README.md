@@ -135,7 +135,10 @@ Workflow: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 | **Unit & MCP** | In-browser JS crypto suite (via Playwright runner), Python crypto tests, server security tests, Node + Python MCP server tests |
 | **GitHub Pages static** | Serves the site under `/bitcoin-gift-paper-wallet/` with **no Python backend**, mocks `mempool.space`, and checks the generate, sweep and recover flows through signing and a mocked broadcast, plus the live-site security fixes (key only in the QR fragment, legacy `?wif=` cleanup, CSP) |
 | **Regtest** | Installs a verified Bitcoin Core release, then runs spending, API, Playwright UI, and MCP E2E suites |
+| **Windows file opener** | Opens a bill through the Node MCP server on Windows and checks that shell characters in its name are not run as commands |
 | **All checks passed** | Gate job that only succeeds when every job above is green |
+
+Every suite also fails if it runs a different number of tests than it expects, so update the expected count when you add or remove one.
 
 Skipped in CI (needs a funded private key outside CI): `tests/test_ui_playwright_testnet4.py`.
 
@@ -177,6 +180,9 @@ node tests/test_mcp_server.js
 # Python MCP server tests (requires the mcp 1.x SDK + Pillow)
 python3 -m pip install "mcp>=1.30,<2" Pillow
 python3 tests/test_mcp_server.py
+
+# Windows file opener check (Windows only; requires npm ci in mcp/)
+node tests/test_mcp_windows_open.js
 
 # MCP E2E tests (requires Bitcoin Core + npm ci in mcp/)
 node tests/test_mcp_e2e.js

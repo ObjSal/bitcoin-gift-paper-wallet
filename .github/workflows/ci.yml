@@ -140,13 +140,37 @@ jobs:
       - name: MCP end-to-end tests (regtest)
         run: node tests/test_mcp_e2e.js
 
+  windows:
+    name: Windows file opener
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mcp/package-lock.json
+
+      - name: Install MCP Node dependencies
+        working-directory: mcp
+        run: npm ci
+
+      - name: Open a bill whose name contains shell characters
+        run: node tests/test_mcp_windows_open.js
+
   # Single stable required check. Do not add path filters to this workflow —
   # a required check that skips would stay pending forever.
   # Branch protection matches the job name: All checks passed
   ci:
     name: All checks passed
     if: always()
-    needs: [unit, pages, regtest]
+    needs: [unit, pages, regtest, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Require all suites green
@@ -154,6 +178,8 @@ jobs:
           echo "unit=${{ needs.unit.result }}"
           echo "pages=${{ needs.pages.result }}"
           echo "regtest=${{ needs.regtest.result }}"
+          echo "windows=${{ needs.windows.result }}"
           test "${{ needs.unit.result }}" = "success"
           test "${{ needs.pages.result }}" = "success"
           test "${{ needs.regtest.result }}" = "success"
+          test "${{ needs.windows.result }}" = "success"
