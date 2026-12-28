@@ -342,11 +342,53 @@ def _explorer_url(txid, network):
 # Request handler
 # ============================================================
 
+# CSP applied as an HTTP header (frame-ancestors only works via headers, not meta).
+_CSP = (
+    "default-src 'self'; base-uri 'self'; form-action 'self'; "
+    "script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; connect-src 'self' https://mempool.space; "
+    "object-src 'none'; frame-src 'none'; frame-ancestors 'none'"
+)
+
+
+def _is_local_origin(origin):
+    """Return True if Origin is a localhost / 127.0.0.1 URL (any port)."""
+    if not origin:
+        return False
+    try:
+        parsed = urlparse(origin)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
 class WalletHandler(SimpleHTTPRequestHandler):
     """HTTP request handler for the wallet generator."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=_PROJECT_ROOT, **kwargs)
+
+    def _cors_origin(self):
+        """Allow CORS only from localhost origins (same-machine tooling)."""
+        origin = self.headers.get("Origin")
+        if _is_local_origin(origin):
+            return origin
+        return None
+
+    def _add_security_headers(self):
+        self.send_header("Content-Security-Policy", _CSP)
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+
+    def _add_cors_headers(self):
+        allowed = self._cors_origin()
+        if allowed:
+            self.send_header("Access-Control-Allow-Origin", allowed)
+            self.send_header("Vary", "Origin")
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -398,11 +440,17 @@ class WalletHandler(SimpleHTTPRequestHandler):
             self._send_json({"error": "Not found"}, 404)
 
     def do_OPTIONS(self):
-        """Handle CORS preflight requests."""
+        """Handle CORS preflight requests (localhost origins only)."""
+        allowed = self._cors_origin()
+        if not allowed:
+            self.send_response(403)
+            self.end_headers()
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", allowed)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Vary", "Origin")
         self.end_headers()
 
     def _read_json_body(self):
@@ -423,6 +471,7 @@ class WalletHandler(SimpleHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", len(content))
+            self._add_security_headers()
             self.end_headers()
             self.wfile.write(content)
         except FileNotFoundError:
@@ -433,7 +482,8 @@ class WalletHandler(SimpleHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", len(response))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._add_cors_headers()
+        self._add_security_headers()
         self.end_headers()
         self.wfile.write(response)
 
@@ -442,7 +492,8 @@ class WalletHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "image/png")
         self.send_header("Content-Length", len(png_bytes))
         self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._add_cors_headers()
+        self._add_security_headers()
         self.end_headers()
         self.wfile.write(png_bytes)
 
@@ -958,8 +1009,12 @@ class ReusableTCPServer(HTTPServer):
     allow_reuse_port = True
 
 
-def run_server(port=8080, regtest=False):
-    """Start the HTTP server, optionally with a managed regtest node."""
+def run_server(port=8080, regtest=False, bind="127.0.0.1"):
+    """Start the HTTP server, optionally with a managed regtest node.
+
+    Binds to localhost by default so private-key API endpoints are not
+    exposed on the LAN. Pass bind='0.0.0.0' to listen on all interfaces.
+    """
     global _regtest_node
 
     if regtest:
@@ -977,14 +1032,19 @@ def run_server(port=8080, regtest=False):
         _regtest_node.start()
         print()
 
-    server = ReusableTCPServer(("0.0.0.0", port), WalletHandler)
-    print(f"Bitcoin Gift Wallet Server running on http://localhost:{port}")
-    print(f"  Generator: http://localhost:{port}/")
-    print(f"  Sweep:     http://localhost:{port}/sweep.html")
-    print(f"  Recover:   http://localhost:{port}/recover.html")
+    server = ReusableTCPServer((bind, port), WalletHandler)
+    host_label = "localhost" if bind in ("127.0.0.1", "localhost", "::1") else bind
+    print(f"Bitcoin Gift Wallet Server running on http://{host_label}:{port}")
+    print(f"  Bind:      {bind}:{port}")
+    print(f"  Generator: http://{host_label}:{port}/")
+    print(f"  Sweep:     http://{host_label}:{port}/sweep.html")
+    print(f"  Recover:   http://{host_label}:{port}/recover.html")
     if regtest:
-        print(f"  Faucet:    http://localhost:{port}/faucet.html")
+        print(f"  Faucet:    http://{host_label}:{port}/faucet.html")
         print(f"\n  Mode: REGTEST (test coins, no real value)")
+    if bind == "0.0.0.0":
+        print("\n  WARNING: Bound to all interfaces. Private keys may be")
+        print("  transmitted over the network if clients use /api/sweep.")
     print("\nPress Ctrl+C to stop")
 
     try:
@@ -999,18 +1059,31 @@ def run_server(port=8080, regtest=False):
 
 
 if __name__ == "__main__":
-    # Parse args: [port] [--regtest]
+    # Parse args: [port] [--regtest] [--bind ADDR]
     port = 8080
     regtest = False
-    for arg in sys.argv[1:]:
+    bind = "127.0.0.1"
+    args = sys.argv[1:]
+    i = 0
+    while i < len(args):
+        arg = args[i]
         if arg == "--regtest":
             regtest = True
+        elif arg == "--bind":
+            if i + 1 >= len(args):
+                print("ERROR: --bind requires an address (e.g. 127.0.0.1 or 0.0.0.0)")
+                sys.exit(1)
+            bind = args[i + 1]
+            i += 1
+        elif arg.startswith("--bind="):
+            bind = arg.split("=", 1)[1]
         else:
             try:
                 port = int(arg)
             except ValueError:
                 print(f"Unknown argument: {arg}")
-                print("Usage: python3 server.py [port] [--regtest]")
+                print("Usage: python3 server.py [port] [--regtest] [--bind ADDR]")
                 sys.exit(1)
+        i += 1
 
-    run_server(port, regtest=regtest)
+    run_server(port, regtest=regtest, bind=bind)

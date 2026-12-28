@@ -45,6 +45,8 @@ from bitcoin_crypto import (
     point_mul,
     point_add,
     _lift_x,
+    _deterministic_k,
+    _bits2octets,
     N, P, G_X, G_Y,
     base58_encode,
     _ripemd160,
@@ -760,6 +762,47 @@ if derived_t4["address"] == wallet_t4["address"] and derived_t4["address"].start
     result.ok("Testnet4 tweaked derivation correct (tb1p prefix)")
 else:
     result.fail("Testnet4 tweaked derivation", "mismatch or wrong prefix")
+
+
+# ============================================================
+# RFC 6979 bits2octets (h1 >= N edge case)
+# ============================================================
+print("\n--- RFC 6979 bits2octets ---")
+
+# bits2octets reduces hashes >= N
+h_eq_n = N.to_bytes(32, "big")
+h_n_plus_1 = (N + 1).to_bytes(32, "big")
+h_max = b"\xff" * 32
+if _bits2octets(h_eq_n) == (0).to_bytes(32, "big"):
+    result.ok("bits2octets(N) == 0")
+else:
+    result.fail("bits2octets(N)", "expected 0")
+if _bits2octets(h_n_plus_1) == (1).to_bytes(32, "big"):
+    result.ok("bits2octets(N+1) == 1")
+else:
+    result.fail("bits2octets(N+1)", "expected 1")
+if _bits2octets(h_max) == (int.from_bytes(h_max, "big") % N).to_bytes(32, "big"):
+    result.ok("bits2octets(0xff..ff) == (2^256-1) mod N")
+else:
+    result.fail("bits2octets(0xff..ff)", "mod N mismatch")
+
+# Known k values for h >= N (arxiv:2611.18449 Appendix B / libsecp256k1-compatible)
+k_n1 = _deterministic_k(1, h_n_plus_1)
+k_max = _deterministic_k(1, h_max)
+expected_k_n1 = bytes.fromhex(
+    "9a409dab05968059da3efb323dc67c96f234571b965fd39810ca0643fbb795ac"
+)
+expected_k_max = bytes.fromhex(
+    "71139aac71b52f7d5961915af1b30f94baf35e39b0043c33d41a57d476a8905c"
+)
+if k_n1.to_bytes(32, "big") == expected_k_n1:
+    result.ok("RFC 6979 k for x=1, h=N+1 matches bits2octets vector")
+else:
+    result.fail("RFC 6979 k (N+1)", f"got {k_n1.to_bytes(32, 'big').hex()}")
+if k_max.to_bytes(32, "big") == expected_k_max:
+    result.ok("RFC 6979 k for x=1, h=0xff..ff matches bits2octets vector")
+else:
+    result.fail("RFC 6979 k (max)", f"got {k_max.to_bytes(32, 'big').hex()}")
 
 
 # ============================================================

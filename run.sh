@@ -30,12 +30,26 @@ fi
 # Parse arguments
 PORT="8080"
 REGTEST=""
-for arg in "$@"; do
+BIND_ARGS=()
+ARGS=("$@")
+i=0
+while [ $i -lt ${#ARGS[@]} ]; do
+    arg="${ARGS[$i]}"
     if [ "$arg" = "--regtest" ]; then
         REGTEST="--regtest"
+    elif [ "$arg" = "--bind" ]; then
+        i=$((i + 1))
+        BIND_ARGS=(--bind "${ARGS[$i]}")
+    elif [[ "$arg" == --bind=* ]]; then
+        BIND_ARGS=(--bind "${arg#--bind=}")
     elif [[ "$arg" =~ ^[0-9]+$ ]]; then
         PORT="$arg"
+    else
+        echo "Unknown argument: $arg"
+        echo "Usage: ./run.sh [port] [--regtest] [--bind ADDR]"
+        exit 1
     fi
+    i=$((i + 1))
 done
 
 # If regtest, check Bitcoin Core is installed
@@ -52,4 +66,4 @@ else
     echo "Starting Bitcoin Gift Wallet on http://localhost:$PORT"
 fi
 
-python3 server/server.py "$PORT" $REGTEST
+python3 server/server.py "$PORT" $REGTEST "${BIND_ARGS[@]}"
