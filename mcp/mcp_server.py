@@ -62,8 +62,22 @@ def _save_metadata(bill_path: str, wallet_data: dict) -> str:
 
 
 def _open_file(path: str):
-    """Open a file with the default macOS app (Preview for PNGs)."""
-    subprocess.Popen(["open", path])
+    """Best-effort open with the platform default app.
+
+    Interactive local use opens Preview/xdg-open/etc. Headless CI has no GUI
+    opener — failures are ignored so tools still succeed when the file exists.
+    """
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", path],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif sys.platform == "win32":
+            os.startfile(path)  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", path],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
 
 
 def _image_content(path: str):

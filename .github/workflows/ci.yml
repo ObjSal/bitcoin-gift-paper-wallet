@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Least privilege for public fork PRs. Never use pull_request_target.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BITCOIN_CORE_VERSION: "28.1"
+  # Pinned digest of bitcoin-28.1-x86_64-linux-gnu.tar.gz from bitcoincore.org SHA256SUMS
+  BITCOIN_CORE_SHA256: "07f77afd326639145b9ba9562912b2ad2ccec47b8a305bd075b4f4cb127b7ed7"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  unit:
+    name: Unit & MCP
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mcp/package-lock.json
+
+      - name: Install Python packages
+        run: |
+          python3 -m pip install --upgrade pip
+          # mcp 1.12.x matches mcp_server.py's Server.list_tools / call_tool API.
+          # Newer mcp major lines removed those decorators; pin until the server is migrated.
+          python3 -m pip install "Pillow>=9.0" "playwright>=1.40" "mcp==1.12.4" "pydantic>=2.10,<2.12"
+
+      - name: Install Playwright Chromium
+        run: python3 -m playwright install --with-deps chromium
+
+      - name: Install MCP Node dependencies
+        working-directory: mcp
+        run: npm ci
+
+      - name: JavaScript crypto suite (browser)
+        run: python3 tests/run_js_crypto_tests.py
+
+      - name: Python crypto unit tests
+        run: python3 tests/test_bitcoin.py
+
+      - name: Server security tests
+        run: python3 tests/test_server_security.py
+
+      - name: Node.js MCP server tests
+        run: node tests/test_mcp_server.js
+
+      - name: Python MCP server tests
+        run: python3 tests/test_mcp_server.py
+
+  pages:
+    name: GitHub Pages static
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "playwright>=1.40"
+          python3 -m playwright install --with-deps chromium
+
+      - name: Static GitHub Pages flows (mocked mempool)
+        run: python3 tests/test_pages_static.py
+
+  regtest:
+    name: Regtest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mcp/package-lock.json
+
+      - name: Install Bitcoin Core (verified)
+        run: bash scripts/ci/install-bitcoin-core.sh
+
+      - name: Install Python packages
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt
+          python3 -m playwright install --with-deps chromium
+
+      - name: Install MCP Node dependencies
+        working-directory: mcp
+        run: npm ci
+
+      - name: Regtest spending tests
+        run: python3 tests/test_regtest_spending.py
+
+      - name: End-to-end API tests
+        run: python3 tests/test_e2e_api.py
+
+      - name: Playwright UI tests (regtest)
+        run: python3 tests/test_ui_playwright.py
+
+      - name: MCP end-to-end tests (regtest)
+        run: node tests/test_mcp_e2e.js
+
+  # Single stable required check. Do not add path filters to this workflow —
+  # a required check that skips would stay pending forever.
+  # GitHub shows this as: CI / All checks passed
+  ci:
+    name: All checks passed
+    if: always()
+    needs: [unit, pages, regtest]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all suites green
+        run: |
+          echo "unit=${{ needs.unit.result }}"
+          echo "pages=${{ needs.pages.result }}"
+          echo "regtest=${{ needs.regtest.result }}"
+          test "${{ needs.unit.result }}" = "success"
+          test "${{ needs.pages.result }}" = "success"
+          test "${{ needs.regtest.result }}" = "success"

@@ -222,7 +222,26 @@ async function saveBill(address, wif, addressType, isTweaked, network, walletDat
 }
 
 function openFile(filePath) {
-    execFile('open', [filePath]);
+    // Best-effort desktop open for local interactive use. On headless CI (or
+    // platforms without a GUI opener) this must not throw — the tool still
+    // returns successfully when the file exists.
+    try {
+        let cmd;
+        let args;
+        if (process.platform === 'darwin') {
+            cmd = 'open';
+            args = [filePath];
+        } else if (process.platform === 'win32') {
+            cmd = 'cmd';
+            args = ['/c', 'start', '', filePath];
+        } else {
+            cmd = 'xdg-open';
+            args = [filePath];
+        }
+        execFile(cmd, args, () => {});
+    } catch (_) {
+        // ignore missing opener / headless environments
+    }
 }
 
 async function shrinkBillForPreview(billPath) {

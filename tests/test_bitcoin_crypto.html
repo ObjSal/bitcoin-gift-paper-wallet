@@ -1308,6 +1308,15 @@
         summaryEl.className = 'summary ' + (allPassed ? 'pass' : 'fail');
         summaryEl.textContent = `Results: ${passed}/${total} passed, ${failed} failed`;
 
+        // Expose machine-readable results for CI runners (see run_js_crypto_tests.py).
+        window.__TEST_RESULTS__ = {
+            passed,
+            failed,
+            total,
+            allPassed,
+            errors: errors.map(([name, msg]) => [name, msg]),
+        };
+
         if (!allPassed) {
             const errSection = document.createElement('h2');
             errSection.textContent = 'Failures';

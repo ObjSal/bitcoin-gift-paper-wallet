@@ -122,39 +122,65 @@ When generating a Taproot address, you can optionally enable a **backup recovery
 
 ## Testing
 
-The project has comprehensive test coverage across JavaScript, Python, and end-to-end browser tests:
+The project has comprehensive test coverage across JavaScript, Python, and end-to-end browser tests. GitHub Actions runs these on every pull request and push to `main`.
+
+### Continuous Integration
+
+Workflow: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+
+**Required status check to enable:** `CI / All checks passed`
+
+| Job | What it runs |
+|-----|----------------|
+| **Unit & MCP** | In-browser JS crypto suite (via Playwright runner), Python crypto tests, server security tests, Node + Python MCP server tests |
+| **GitHub Pages static** | Serves the site under `/bitcoin-gift-paper-wallet/` with **no Python backend**, mocks `mempool.space`, and checks generator/sweep/recover flows plus live-site security fixes (fragment WIF QR, legacy `?wif=` cleanup, CSP) |
+| **Regtest** | Installs a verified Bitcoin Core release, then runs spending, API, Playwright UI, and MCP E2E suites |
+| **All checks passed** | Gate job that only succeeds when every job above is green |
+
+Skipped in CI (needs a funded private key outside CI): `tests/test_ui_playwright_testnet4.py`.
+
+MCP unit tests that look up empty fresh addresses still call `mempool.space` over the network (read-only; they never broadcast). The static Pages job fully mocks mempool instead.
 
 ```bash
-# JavaScript crypto tests (120 tests, runs in browser)
+# JavaScript crypto tests (browser UI)
 open tests/test_bitcoin_crypto.html
+# Same suite, fails the process on failure (what CI runs)
+pip install playwright && playwright install chromium
+python3 tests/run_js_crypto_tests.py
 
-# Python crypto unit tests (54 tests)
+# Python crypto unit tests
 python3 tests/test_bitcoin.py
 
-# Regtest on-chain spending tests (9 tests, requires Bitcoin Core)
+# Local server security hardening checks
+python3 tests/test_server_security.py
+
+# Static GitHub Pages simulation (no backend; mempool mocked)
+python3 tests/test_pages_static.py
+
+# Regtest on-chain spending tests (requires Bitcoin Core)
 python3 tests/test_regtest_spending.py
 
-# End-to-end API tests (8 tests, requires Bitcoin Core)
+# End-to-end API tests (requires Bitcoin Core)
 python3 tests/test_e2e_api.py
 
 # Playwright browser UI test (requires Bitcoin Core + Playwright)
 pip install playwright && playwright install chromium
 python3 tests/test_ui_playwright.py
 
-# Testnet4 browser UI test (requires pre-funded testnet4 address)
+# Testnet4 browser UI test (manual; requires pre-funded testnet4 address — not in CI)
 python3 tests/test_ui_playwright_testnet4.py --wif "cXXX..." --address "tb1q..."
 
-# Node.js MCP server tests (16 tests, requires npm install in mcp/)
+# Node.js MCP server tests (requires npm ci in mcp/)
+cd mcp && npm ci && cd ..
 node tests/test_mcp_server.js
 
-# Python MCP server tests (16 tests, requires mcp + Pillow pip packages)
+# Python MCP server tests (requires mcp==1.12.4 + Pillow; see CI pin)
+python3 -m pip install "mcp==1.12.4" "pydantic>=2.10,<2.12" Pillow
 python3 tests/test_mcp_server.py
 
-# MCP E2E tests (5 tests, requires Bitcoin Core + npm install in mcp/)
+# MCP E2E tests (requires Bitcoin Core + npm ci in mcp/)
 node tests/test_mcp_e2e.js
 ```
-
-**Current state: 120/120 JS + 54/54 Python + 9/9 regtest + 8/8 E2E API + 1/1 Playwright + 16/16 Node.js MCP + 16/16 Python MCP + 5/5 MCP E2E = all tests passing.**
 
 ## Security
 
@@ -206,7 +232,7 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
 ### Option 3: Python manual setup (from source)
 
 ```bash
-pip install mcp Pillow
+pip install "mcp==1.12.4" "pydantic>=2.10,<2.12" Pillow
 ```
 
 Add to your Claude Desktop config:
@@ -331,13 +357,20 @@ mcp/
     package.json                    # Node.js dependencies
     build.sh                        # Build .mcpb bundle for distribution
 tests/
-    test_bitcoin_crypto.html        # In-browser JS test suite (120 tests)
-    test_bitcoin.py                 # Python unit tests (54 tests)
-    test_regtest_spending.py        # On-chain spending tests (9 tests)
-    test_e2e_api.py                 # End-to-end API tests (8 tests)
-    test_ui_playwright.py           # Playwright browser UI test
-    test_ui_playwright_testnet4.py  # Testnet4 Playwright test
-    test_mcp_e2e.js                 # MCP E2E tests with regtest (5 tests)
+    test_bitcoin_crypto.html        # In-browser JS test suite
+    run_js_crypto_tests.py          # Playwright runner that fails CI on JS suite failure
+    test_bitcoin.py                 # Python crypto unit tests
+    test_server_security.py         # Local server bind/CORS/CSP checks
+    test_pages_static.py            # GitHub Pages static-site simulation
+    test_regtest_spending.py        # On-chain spending tests
+    test_e2e_api.py                 # End-to-end API tests
+    test_ui_playwright.py           # Playwright browser UI test (regtest)
+    test_ui_playwright_testnet4.py  # Testnet4 Playwright test (manual / not in CI)
+    test_mcp_server.js              # Node.js MCP server tests
+    test_mcp_server.py              # Python MCP server tests
+    test_mcp_e2e.js                 # MCP E2E tests with regtest
+.github/workflows/ci.yml            # GitHub Actions CI (required check: CI)
+scripts/ci/install-bitcoin-core.sh  # Verified Bitcoin Core install for CI
 docs/
     security_assessment.md          # Full security assessment
     mcp_setup.md                    # MCP server setup guide
