@@ -22,6 +22,7 @@ const { StdioClientTransport } = require(path.join(SDK_ROOT, 'client', 'stdio.js
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
+const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 let passed = 0;
 let failed = 0;
@@ -54,7 +55,7 @@ async function main() {
 
     const transport = new StdioClientTransport({
         command: 'node',
-        args: [SERVER_PATH],
+        args: ['--require', MOCK_MEMPOOL, SERVER_PATH],
         cwd: PROJECT_ROOT,
     });
     const client = new Client({ name: 'test', version: '1.0.0' });

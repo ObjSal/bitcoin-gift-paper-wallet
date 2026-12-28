@@ -14,7 +14,7 @@ import os
 import sys
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PYTHON_SERVER = os.path.join(PROJECT_ROOT, "mcp", "mcp_server.py")
+PYTHON_SERVER = os.path.join(PROJECT_ROOT, "tests", "mocks", "mcp_server_mock_mempool.py")
 BILLS_DIR = os.path.join(PROJECT_ROOT, "generated-bills")
 
 from mcp import ClientSession
@@ -51,7 +51,7 @@ async def run_tests():
     print("=" * 60)
 
     server_params = StdioServerParameters(
-        command="python3",
+        command=sys.executable,
         args=[PYTHON_SERVER],
         cwd=PROJECT_ROOT,
     )
