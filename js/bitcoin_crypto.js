@@ -1183,11 +1183,21 @@ function _addressToScriptpubkey(address) {
 // ============================================================
 
 /**
+ * RFC 6979 bits2octets: interpret hash as integer, reduce mod N, encode.
+ * Required when H(m) >= N so the HMAC seed matches the specification.
+ */
+function _bits2octets(msgHash) {
+    const z1 = bytesToBigInt(msgHash);
+    const z2 = z1 % N;
+    return bigIntToBytes(z2, 32);
+}
+
+/**
  * RFC 6979 deterministic k generation for ECDSA.
  */
 function _deterministicK(privkeyInt, msgHash, extraEntropy) {
     const x = bigIntToBytes(privkeyInt, 32);
-    const h1 = msgHash;
+    const h1 = _bits2octets(msgHash);
     let V = new Uint8Array(32).fill(0x01);
     let K = new Uint8Array(32).fill(0x00);
     const extra = extraEntropy || new Uint8Array(0);
@@ -1913,6 +1923,8 @@ const BitcoinCrypto = {
     ecdsaSign,
     schnorrSign,
     schnorrVerify,
+    _deterministicK,
+    _bits2octets,
 
     // Sighash (Phase 3)
     sighashSegwitV0Full,

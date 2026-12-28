@@ -29,6 +29,9 @@ const { StdioClientTransport } = require(path.join(SDK_ROOT, 'client', 'stdio.js
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
 
+// Guards against tests silently not running. Update when adding or removing one.
+const EXPECTED_TESTS = 5;
+
 let passed = 0;
 let failed = 0;
 
@@ -469,6 +472,10 @@ async function main() {
     console.log(`Results: ${passed}/${passed + failed} passed, ${failed} failed`);
     console.log('='.repeat(60));
 
+    if (passed + failed !== EXPECTED_TESTS) {
+        console.error(`ERROR: expected ${EXPECTED_TESTS} tests, got ${passed + failed}`);
+        process.exit(1);
+    }
     process.exit(failed > 0 ? 1 : 0);
 }
 

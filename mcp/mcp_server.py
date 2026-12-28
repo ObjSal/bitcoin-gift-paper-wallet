@@ -62,8 +62,22 @@ def _save_metadata(bill_path: str, wallet_data: dict) -> str:
 
 
 def _open_file(path: str):
-    """Open a file with the default macOS app (Preview for PNGs)."""
-    subprocess.Popen(["open", path])
+    """Best-effort open with the platform default app.
+
+    Interactive local use opens Preview/xdg-open/etc. Headless CI has no GUI
+    opener — failures are ignored so tools still succeed when the file exists.
+    """
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", path],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif sys.platform == "win32":
+            os.startfile(path)  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", path],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
 
 
 def _image_content(path: str):
@@ -828,12 +842,14 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
     # ── open_wallet_bill ──────────────────────────────────────────────────────
     elif name == "open_wallet_bill":
         filename = arguments.get("filename", "")
-        path = os.path.join(BILLS_DIR, filename)
-        if not os.path.exists(path):
+        # Only names listed in the bills folder, so a crafted name cannot open
+        # (on Windows, run) a file elsewhere.
+        if filename not in os.listdir(BILLS_DIR):
             return [types.TextContent(
                 type="text",
                 text=json.dumps({"error": f"File not found: {filename}. Use list_generated_wallets to see available files."})
             )]
+        path = os.path.join(BILLS_DIR, filename)
         _open_file(path)
         content = [types.TextContent(
             type="text",

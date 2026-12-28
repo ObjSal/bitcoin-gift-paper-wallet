@@ -22,6 +22,10 @@ const { StdioClientTransport } = require(path.join(SDK_ROOT, 'client', 'stdio.js
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
+const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
+
+// Guards against tests silently not running. Update when adding or removing one.
+const EXPECTED_TESTS = 17;
 
 let passed = 0;
 let failed = 0;
@@ -54,7 +58,7 @@ async function main() {
 
     const transport = new StdioClientTransport({
         command: 'node',
-        args: [SERVER_PATH],
+        args: ['--require', MOCK_MEMPOOL, SERVER_PATH],
         cwd: PROJECT_ROOT,
     });
     const client = new Client({ name: 'test', version: '1.0.0' });
@@ -268,6 +272,15 @@ async function main() {
         pass('open_wallet_bill (not found → error)');
     } catch (e) { fail('open_wallet_bill (not found)', e.message); }
 
+    // ── test_open_wallet_bill_outside_folder ─────────────────────────────
+    try {
+        for (const filename of ['../README.md', '..\\README.md', __filename, '.', '']) {
+            const r = await callToolJSON(client, 'open_wallet_bill', { filename });
+            assert(r.error, `Opened ${JSON.stringify(filename)}: ${JSON.stringify(r)}`);
+        }
+        pass('open_wallet_bill (outside the bills folder → error)');
+    } catch (e) { fail('open_wallet_bill (outside the bills folder)', e.message); }
+
     // ── test_open_wallet_bill_exists ─────────────────────────────────────
     if (segwitBill) {
         try {
@@ -313,6 +326,10 @@ async function main() {
     console.log(`Results: ${passed}/${passed + failed} passed, ${failed} failed`);
     console.log('='.repeat(60));
 
+    if (passed + failed !== EXPECTED_TESTS) {
+        console.error(`ERROR: expected ${EXPECTED_TESTS} tests, got ${passed + failed}`);
+        process.exit(1);
+    }
     process.exit(failed > 0 ? 1 : 0);
 }
 

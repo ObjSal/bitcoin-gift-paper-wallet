@@ -64,7 +64,7 @@ Quit fully and reopen. You should see `bitcoin-gift-wallet` appear in the tools 
 ### 1. Install dependencies (one-time)
 
 ```bash
-pip install mcp Pillow
+pip install "mcp>=1.30,<2" Pillow
 ```
 
 ### 2. Add to Claude Desktop config

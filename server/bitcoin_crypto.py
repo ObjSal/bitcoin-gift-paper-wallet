@@ -762,11 +762,17 @@ def generate_taproot_address(network="mainnet", backup_key=False):
 # ECDSA signing (for SegWit P2WPKH spending)
 # ============================================================
 
+def _bits2octets(msg_hash):
+    """RFC 6979 bits2octets: interpret hash as int, reduce mod N, encode."""
+    z1 = int.from_bytes(msg_hash, 'big')
+    z2 = z1 % N
+    return z2.to_bytes(32, 'big')
+
+
 def _deterministic_k(privkey_int, msg_hash, extra_entropy=None):
     """RFC 6979 deterministic k generation for ECDSA."""
-    # Simplified RFC 6979 implementation
     x = privkey_int.to_bytes(32, 'big')
-    h1 = msg_hash
+    h1 = _bits2octets(msg_hash)
     V = b'\x01' * 32
     K = b'\x00' * 32
     K = hmac.new(K, V + b'\x00' + x + h1 + (extra_entropy or b''), hashlib.sha256).digest()

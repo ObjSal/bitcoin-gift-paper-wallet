@@ -47,7 +47,7 @@
                 generateSegwitAddress, generateTaprootAddress,
                 verifyAddress, verifyKeypair,
                 // Phase 3
-                ecdsaSign, schnorrSign, schnorrVerify,
+                ecdsaSign, schnorrSign, schnorrVerify, _deterministicK, _bits2octets,
                 sighashSegwitV0Full, sighashTaprootKeypath, sighashTaprootScriptPath,
                 buildP2wpkhScriptcode, _addressToScriptpubkey,
                 buildSignedSegwitSweepTx, buildSignedTaprootSweepTx,
@@ -642,6 +642,27 @@
             assert(bytesToHex(sig1) !== bytesToHex(sig2), 'ECDSA different messages produce different sigs');
         }
 
+        // RFC 6979 bits2octets when h1 >= N
+        {
+            const hEqN = bigIntToBytes(N, 32);
+            const hN1 = bigIntToBytes(N + 1n, 32);
+            const hMax = new Uint8Array(32).fill(0xff);
+            assertHex(_bits2octets(hEqN), '00'.repeat(32), 'bits2octets(N) == 0');
+            assertHex(_bits2octets(hN1), '00'.repeat(31) + '01', 'bits2octets(N+1) == 1');
+            assertHex(_bits2octets(hMax),
+                bytesToHex(bigIntToBytes(bytesToBigInt(hMax) % N, 32)),
+                'bits2octets(0xff..ff) == (2^256-1) mod N');
+
+            const kN1 = _deterministicK(1n, hN1);
+            const kMax = _deterministicK(1n, hMax);
+            assertHex(bigIntToBytes(kN1, 32),
+                '9a409dab05968059da3efb323dc67c96f234571b965fd39810ca0643fbb795ac',
+                'RFC 6979 k for x=1, h=N+1');
+            assertHex(bigIntToBytes(kMax, 32),
+                '71139aac71b52f7d5961915af1b30f94baf35e39b0043c33d41a57d476a8905c',
+                'RFC 6979 k for x=1, h=0xff..ff');
+        }
+
         // ============================================================
         // 17. Schnorr Signing Tests (BIP340)
         // ============================================================
@@ -1017,6 +1038,22 @@
             }
         }
 
+        // Sweep QR embeds WIF in fragment, never in query string
+        {
+            const testWif = 'KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn';
+            const url = BillGenerator.buildSweepQrContent(
+                testWif, 'mainnet', 'taproot', true,
+                'https://example.test/sweep.html');
+            assert(url.includes('#'), 'Sweep QR URL uses a fragment');
+            assert(!url.includes('?wif='), 'Sweep QR URL does not put WIF in query string');
+            assert(!/\?[^#]*wif=/.test(url), 'Sweep QR URL has no wif query param before fragment');
+            const frag = url.slice(url.indexOf('#') + 1);
+            const params = new URLSearchParams(frag);
+            assert(params.get('wif') === testWif, 'Fragment carries the WIF');
+            assert(params.get('network') === 'mainnet', 'Fragment carries network');
+            assert(params.get('type') === 'taproot_tweaked', 'Tweaked taproot type in fragment');
+        }
+
         // ============================================================
         // 21. Script Path Spending Verification (matching test_bitcoin.py section 9)
         // ============================================================
@@ -1270,6 +1307,15 @@
         const allPassed = failed === 0;
         summaryEl.className = 'summary ' + (allPassed ? 'pass' : 'fail');
         summaryEl.textContent = `Results: ${passed}/${total} passed, ${failed} failed`;
+
+        // Expose machine-readable results for CI runners (see run_js_crypto_tests.py).
+        window.__TEST_RESULTS__ = {
+            passed,
+            failed,
+            total,
+            allPassed,
+            errors: errors.map(([name, msg]) => [name, msg]),
+        };
 
         if (!allPassed) {
             const errSection = document.createElement('h2');

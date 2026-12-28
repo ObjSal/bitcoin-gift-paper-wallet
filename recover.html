@@ -3,6 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; form-action 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://mempool.space; object-src 'none'; frame-src 'none'">
+    <meta name="referrer" content="no-referrer">
     <title>Bitcoin Gift Wallet - Backup Recovery</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
     <style>
@@ -966,37 +968,54 @@
                 }
 
                 const txid = result.txid;
+                const resultBox = document.getElementById('resultBox');
+                resultBox.textContent = '';
 
-                // Show result
-                let html = '';
-                html += `<div class="info-label">Transaction ID</div>`;
-                if (state.network !== 'regtest') {
-                    const prefix = state.network === 'testnet4' ? 'testnet4/' : '';
-                    const explorerUrl = `https://mempool.space/${prefix}tx/${txid}`;
-                    html += `<div class="info-value"><a href="${explorerUrl}" target="_blank">${txid}</a></div>`;
-                } else {
-                    html += `<div class="info-value">${txid}</div>`;
+                function appendResultRow(label, valueNodeOrText, valueStyle) {
+                    const lab = document.createElement('div');
+                    lab.className = 'info-label';
+                    lab.textContent = label;
+                    resultBox.appendChild(lab);
+                    const val = document.createElement('div');
+                    val.className = 'info-value';
+                    if (valueStyle) val.style.cssText = valueStyle;
+                    if (typeof valueNodeOrText === 'string') {
+                        val.textContent = valueNodeOrText;
+                    } else {
+                        val.appendChild(valueNodeOrText);
+                    }
+                    resultBox.appendChild(val);
                 }
-                html += `<br>`;
-                html += `<div class="info-label">Amount Recovered</div>`;
-                html += `<div class="info-value">${amountSat.toLocaleString()} sats (${(amountSat / 1e8).toFixed(8)} BTC)</div>`;
-                html += `<br>`;
-                html += `<div class="info-label">Fee</div>`;
-                html += `<div class="info-value">${feeSat.toLocaleString()} sats (${vsize} vB)</div>`;
-                html += `<br>`;
-                html += `<div class="info-label">Destination</div>`;
-                html += `<div class="info-value">${destAddr}</div>`;
+
+                const txidSafe = typeof txid === 'string' && /^[0-9a-f]{64}$/i.test(txid);
+                if (state.network !== 'regtest' && txidSafe) {
+                    const prefix = state.network === 'testnet4' ? 'testnet4/' : '';
+                    const a = document.createElement('a');
+                    a.href = `https://mempool.space/${prefix}tx/${txid}`;
+                    a.target = '_blank';
+                    a.rel = 'noopener noreferrer';
+                    a.textContent = txid;
+                    appendResultRow('Transaction ID', a);
+                } else {
+                    appendResultRow('Transaction ID', txidSafe ? txid : String(txid || ''));
+                }
+                resultBox.appendChild(document.createElement('br'));
+                appendResultRow(
+                    'Amount Recovered',
+                    `${amountSat.toLocaleString()} sats (${(amountSat / 1e8).toFixed(8)} BTC)`);
+                resultBox.appendChild(document.createElement('br'));
+                appendResultRow('Fee', `${feeSat.toLocaleString()} sats (${vsize} vB)`);
+                resultBox.appendChild(document.createElement('br'));
+                appendResultRow('Destination', destAddr);
 
                 if (state.network === 'regtest') {
-                    html += `<br>`;
-                    html += `<div class="info-label">Status</div>`;
-                    html += `<div class="info-value" style="color: var(--success);">Confirmed (1 block mined)</div>`;
+                    resultBox.appendChild(document.createElement('br'));
+                    appendResultRow('Status', 'Confirmed (1 block mined)', 'color: var(--success)');
                     document.getElementById('resultHeading').textContent = 'Transaction Confirmed';
                 } else {
                     document.getElementById('resultHeading').textContent = 'Transaction Broadcast';
                 }
 
-                document.getElementById('resultBox').innerHTML = html;
                 showCard('cardResult');
 
             } catch (err) {

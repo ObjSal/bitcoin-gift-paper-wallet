@@ -14,12 +14,15 @@ import os
 import sys
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PYTHON_SERVER = os.path.join(PROJECT_ROOT, "mcp", "mcp_server.py")
+PYTHON_SERVER = os.path.join(PROJECT_ROOT, "tests", "mocks", "mcp_server_mock_mempool.py")
 BILLS_DIR = os.path.join(PROJECT_ROOT, "generated-bills")
 
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client, StdioServerParameters
 
+
+# Guards against tests silently not running. Update when adding or removing one.
+EXPECTED_TESTS = 17
 
 passed = 0
 failed = 0
@@ -51,7 +54,7 @@ async def run_tests():
     print("=" * 60)
 
     server_params = StdioServerParameters(
-        command="python3",
+        command=sys.executable,
         args=[PYTHON_SERVER],
         cwd=PROJECT_ROOT,
     )
@@ -273,6 +276,15 @@ async def run_tests():
             except Exception as e:
                 fail_test("open_wallet_bill (not found)", e)
 
+            # ── test_open_wallet_bill_outside_folder ──────────────────
+            try:
+                for filename in ("../README.md", "..\\README.md", os.path.abspath(__file__), ".", ""):
+                    r = await call_tool_json(session, "open_wallet_bill", {"filename": filename})
+                    assert "error" in r, f"Opened {filename!r}: {r}"
+                pass_test("open_wallet_bill (outside the bills folder → error)")
+            except Exception as e:
+                fail_test("open_wallet_bill (outside the bills folder)", e)
+
             # ── test_open_wallet_bill_exists ──────────────────────────
             if segwit_bill:
                 try:
@@ -318,7 +330,9 @@ async def run_tests():
     print(f"Results: {passed}/{passed + failed} passed, {failed} failed")
     print("=" * 60)
 
-    return failed == 0
+    if passed + failed != EXPECTED_TESTS:
+        print(f"ERROR: expected {EXPECTED_TESTS} tests, got {passed + failed}")
+    return failed == 0 and passed + failed == EXPECTED_TESTS
 
 
 if __name__ == "__main__":

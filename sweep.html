@@ -3,6 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; form-action 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://mempool.space; object-src 'none'; frame-src 'none'">
+    <meta name="referrer" content="no-referrer">
     <title>Bitcoin Gift Wallet - Sweep Funds</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
     <style>
@@ -767,26 +769,53 @@
             }
         }
 
-        // Auto-populate form from URL query parameters (QR code on bill)
-        (function populateFromUrl() {
-            const params = new URLSearchParams(window.location.search);
-            const wif = params.get('wif');
-            const network = params.get('network');
-            const type = params.get('type');
+        // Auto-populate form from URL (QR code on bill).
+        // Prefer the fragment (#wif=...) used by newly printed bills — fragments
+        // are never sent to servers/CDN logs. Fall back to ?wif= for already-
+        // printed bills. Always strip the key from the address bar immediately.
+        function populateFromUrl(discardCurrentBill) {
+            const hash = window.location.hash.startsWith('#')
+                ? window.location.hash.slice(1) : window.location.hash;
+            const fragmentParams = new URLSearchParams(hash);
+            const queryParams = new URLSearchParams(window.location.search);
 
-            if (wif) {
-                document.getElementById('wifInput').value = wif;
-            }
-            if (network) {
+            const wif = fragmentParams.get('wif') || queryParams.get('wif');
+            const network = fragmentParams.get('network') || queryParams.get('network');
+            const type = fragmentParams.get('type') || queryParams.get('type');
+
+            if (network === 'mainnet' || network === 'testnet4' || network === 'regtest') {
                 const select = document.getElementById('networkSelect');
                 const opt = select.querySelector('option[value="' + network + '"]');
                 if (opt) select.value = network;
+                updateTipAddress();
             }
-            if (type) {
-                const radio = document.querySelector('input[name="addrType"][value="' + type + '"]');
+            // After the network is set, because reset() refetches its fee rates.
+            if (discardCurrentBill && wif) reset();
+            if (wif) {
+                document.getElementById('wifInput').value = wif;
+            }
+            if (type === 'segwit' || type === 'taproot' || type === 'taproot_tweaked') {
+                const radio = document.querySelector(
+                    'input[name="addrType"][value="' + type + '"]');
                 if (radio) radio.checked = true;
             }
-        })();
+
+            if (wif || queryParams.has('wif') || fragmentParams.has('wif')) {
+                try {
+                    const clean = new URL(window.location.href);
+                    clean.searchParams.delete('wif');
+                    clean.searchParams.delete('network');
+                    clean.searchParams.delete('type');
+                    clean.hash = '';
+                    history.replaceState(null, '', clean.pathname + clean.search);
+                } catch (_) { /* ignore */ }
+            }
+        }
+        populateFromUrl(false);
+
+        // Opening another bill's link in this tab only changes the fragment, so
+        // the browser does not reload the page.
+        window.addEventListener('hashchange', () => populateFromUrl(true));
 
         // Dual-mode broadcast
         async function broadcastTx(rawHex, network) {
@@ -1080,42 +1109,58 @@
                 }
 
                 const txid = result.txid;
+                const resultBox = document.getElementById('resultBox');
+                resultBox.textContent = '';
 
-                // Show result
-                let html = '';
-                html += `<div class="info-label">Transaction ID</div>`;
-                if (state.network !== 'regtest') {
-                    const prefix = state.network === 'testnet4' ? 'testnet4/' : '';
-                    const explorerUrl = `https://mempool.space/${prefix}tx/${txid}`;
-                    html += `<div class="info-value"><a href="${explorerUrl}" target="_blank">${txid}</a></div>`;
-                } else {
-                    html += `<div class="info-value">${txid}</div>`;
+                function appendResultRow(label, valueNodeOrText, valueStyle) {
+                    const lab = document.createElement('div');
+                    lab.className = 'info-label';
+                    lab.textContent = label;
+                    resultBox.appendChild(lab);
+                    const val = document.createElement('div');
+                    val.className = 'info-value';
+                    if (valueStyle) val.style.cssText = valueStyle;
+                    if (typeof valueNodeOrText === 'string') {
+                        val.textContent = valueNodeOrText;
+                    } else {
+                        val.appendChild(valueNodeOrText);
+                    }
+                    resultBox.appendChild(val);
                 }
-                html += `<br>`;
-                html += `<div class="info-label">Amount Sent</div>`;
-                html += `<div class="info-value">${amountSat.toLocaleString()} sats (${(amountSat / 1e8).toFixed(8)} BTC)</div>`;
-                html += `<br>`;
-                html += `<div class="info-label">Fee</div>`;
-                html += `<div class="info-value">${feeSat.toLocaleString()} sats (${vsize} vB)</div>`;
-                html += `<br>`;
-                html += `<div class="info-label">Destination</div>`;
-                html += `<div class="info-value">${destAddr}</div>`;
+
+                const txidSafe = typeof txid === 'string' && /^[0-9a-f]{64}$/i.test(txid);
+                if (state.network !== 'regtest' && txidSafe) {
+                    const prefix = state.network === 'testnet4' ? 'testnet4/' : '';
+                    const a = document.createElement('a');
+                    a.href = `https://mempool.space/${prefix}tx/${txid}`;
+                    a.target = '_blank';
+                    a.rel = 'noopener noreferrer';
+                    a.textContent = txid;
+                    appendResultRow('Transaction ID', a);
+                } else {
+                    appendResultRow('Transaction ID', txidSafe ? txid : String(txid || ''));
+                }
+                resultBox.appendChild(document.createElement('br'));
+                appendResultRow(
+                    'Amount Sent',
+                    `${amountSat.toLocaleString()} sats (${(amountSat / 1e8).toFixed(8)} BTC)`);
+                resultBox.appendChild(document.createElement('br'));
+                appendResultRow('Fee', `${feeSat.toLocaleString()} sats (${vsize} vB)`);
+                resultBox.appendChild(document.createElement('br'));
+                appendResultRow('Destination', destAddr);
                 if (tipSat > 0) {
-                    html += `<br>`;
-                    html += `<div class="info-label">Tip</div>`;
-                    html += `<div class="info-value">${tipSat.toLocaleString()} sats</div>`;
+                    resultBox.appendChild(document.createElement('br'));
+                    appendResultRow('Tip', `${tipSat.toLocaleString()} sats`);
                 }
 
                 if (state.network === 'regtest') {
-                    html += `<br>`;
-                    html += `<div class="info-label">Status</div>`;
-                    html += `<div class="info-value" style="color: var(--success);">Confirmed (1 block mined)</div>`;
+                    resultBox.appendChild(document.createElement('br'));
+                    appendResultRow('Status', 'Confirmed (1 block mined)', 'color: var(--success)');
                     document.getElementById('resultHeading').textContent = 'Transaction Confirmed';
                 } else {
                     document.getElementById('resultHeading').textContent = 'Transaction Broadcast';
                 }
 
-                document.getElementById('resultBox').innerHTML = html;
                 showCard('cardResult');
 
             } catch (err) {

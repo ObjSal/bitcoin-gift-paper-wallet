@@ -162,23 +162,8 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
         const boxH = y2 - y1;
         const qrSide = Math.min(boxW, boxH);
 
-        // Build sweep URL for the QR code.
-        // Use the current host so the QR works whether the site is served
-        // from GitHub Pages, a local Python server, or any other origin.
-        // Falls back to the GitHub Pages URL when window.location is unavailable.
-        let sweepBase;
-        if (typeof window !== 'undefined' && window.location) {
-            sweepBase = new URL('sweep.html', window.location.href).href;
-        } else {
-            sweepBase = SWEEP_PAGE_URL;
-        }
-        const params = new URLSearchParams();
-        params.set('wif', privateKeyWif);
-        params.set('network', network);
-        let sweepType = addressType || 'taproot';
-        if (addressType === 'taproot' && isTweaked) sweepType = 'taproot_tweaked';
-        params.set('type', sweepType);
-        const qrContent = sweepBase + '?' + params.toString();
+        const qrContent = buildSweepQrContent(
+            privateKeyWif, network, addressType, isTweaked);
 
         const matrix = QRGenerator.generateQR(qrContent, QRGenerator.EC_M);
         const pasteX = x1 + Math.floor((boxW - qrSide) / 2);
@@ -295,6 +280,40 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
 }
 
 /**
+ * Build the sweep-page URL embedded in the private-key QR code.
+ *
+ * The WIF is placed in the URL fragment so it is never sent to the server
+ * in request lines or access logs. Callers must not switch this back to a
+ * query string.
+ *
+ * @param {string} privateKeyWif
+ * @param {string} network
+ * @param {string} addressType
+ * @param {boolean} isTweaked
+ * @param {string} [sweepBase] - Override base URL (tests / non-browser)
+ * @returns {string}
+ */
+function buildSweepQrContent(privateKeyWif, network, addressType, isTweaked, sweepBase) {
+    // Use the current host so the QR works whether the site is served
+    // from GitHub Pages, a local Python server, or any other origin.
+    // Falls back to the GitHub Pages URL when window.location is unavailable.
+    if (!sweepBase) {
+        if (typeof window !== 'undefined' && window.location) {
+            sweepBase = new URL('sweep.html', window.location.href).href;
+        } else {
+            sweepBase = SWEEP_PAGE_URL;
+        }
+    }
+    const params = new URLSearchParams();
+    params.set('wif', privateKeyWif);
+    params.set('network', network || 'mainnet');
+    let sweepType = addressType || 'taproot';
+    if (addressType === 'taproot' && isTweaked) sweepType = 'taproot_tweaked';
+    params.set('type', sweepType);
+    return sweepBase + '#' + params.toString();
+}
+
+/**
  * Generate a bill and return it as a data URL (PNG).
  *
  * @param {HTMLImageElement} templateImg - Pre-loaded bill template image
@@ -336,8 +355,10 @@ const BillGenerator = {
     generateBillOnCanvas,
     generateBillDataURL,
     loadBillTemplate,
+    buildSweepQrContent,
     BILL_WIDTH,
     BILL_HEIGHT,
+    SWEEP_PAGE_URL,
 };
 
 if (typeof window !== 'undefined') {

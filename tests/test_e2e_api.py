@@ -745,6 +745,7 @@ def main():
 
     except Exception as e:
         print(f"\n  Fatal error during setup: {e}")
+        test_result.fail("setup", str(e))
         traceback.print_exc()
     finally:
         server_module._regtest_node = None
@@ -753,7 +754,7 @@ def main():
             print("  HTTP server stopped.")
         node.stop()
 
-    success = test_result.summary()
+    success = test_result.summary(expected=len(tests))
     sys.exit(0 if success else 1)
 
 
