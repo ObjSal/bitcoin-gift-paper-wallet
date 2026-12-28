@@ -315,7 +315,9 @@ class TestResult:
             for name, msg in self.errors:
                 print(f"  - {name}: {msg}")
         print(f"{'='*60}")
-        return self.failed == 0
+        if total == 0:
+            print("ERROR: no tests ran")
+        return total > 0 and self.failed == 0
 
 
 def test_segwit_spending(node, result):
@@ -794,6 +796,7 @@ def main():
 
     except Exception as e:
         print(f"\n💥 Fatal error during setup: {e}")
+        test_result.fail("setup", str(e))
         traceback.print_exc()
     finally:
         node.stop()

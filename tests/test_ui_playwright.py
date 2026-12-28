@@ -589,8 +589,7 @@ def main():
               f" = {expected_final2:,} ✓")
 
         # Check for unexpected dialogs
-        if dialogs:
-            print(f"\n  ⚠️  Unexpected dialogs captured: {dialogs}")
+        assert not dialogs, f"Unexpected dialogs: {dialogs}"
 
         print(f"\n{'='*60}")
         print("PASS: All UI test steps completed successfully")
