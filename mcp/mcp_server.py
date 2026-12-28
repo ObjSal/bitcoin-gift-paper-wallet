@@ -842,12 +842,14 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
     # ── open_wallet_bill ──────────────────────────────────────────────────────
     elif name == "open_wallet_bill":
         filename = arguments.get("filename", "")
-        path = os.path.join(BILLS_DIR, filename)
-        if not os.path.exists(path):
+        # Only names listed in the bills folder, so a crafted name cannot open
+        # (on Windows, run) a file elsewhere.
+        if filename not in os.listdir(BILLS_DIR):
             return [types.TextContent(
                 type="text",
                 text=json.dumps({"error": f"File not found: {filename}. Use list_generated_wallets to see available files."})
             )]
+        path = os.path.join(BILLS_DIR, filename)
         _open_file(path)
         content = [types.TextContent(
             type="text",

@@ -228,17 +228,23 @@ function openFile(filePath) {
     try {
         let cmd;
         let args;
+        let env = process.env;
         if (process.platform === 'darwin') {
             cmd = 'open';
             args = [filePath];
         } else if (process.platform === 'win32') {
-            cmd = 'cmd';
-            args = ['/c', 'start', '', filePath];
+            // The command text is constant and the path travels as data. Never use
+            // `cmd /c start` here: cmd would run whatever follows an & in the path.
+            cmd = path.join(process.env.SystemRoot || 'C:\\Windows',
+                'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+            args = ['-NoProfile', '-NonInteractive', '-Command',
+                'Invoke-Item -LiteralPath $env:BILL_PATH_TO_OPEN'];
+            env = { ...process.env, BILL_PATH_TO_OPEN: filePath };
         } else {
             cmd = 'xdg-open';
             args = [filePath];
         }
-        execFile(cmd, args, () => {});
+        execFile(cmd, args, { env, windowsHide: true }, () => {});
     } catch (_) {
         // ignore missing opener / headless environments
     }
@@ -1071,8 +1077,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     // ── open_wallet_bill ───────────────────────────────────────────────────
     if (name === 'open_wallet_bill') {
-        const filePath = path.join(BILLS_DIR, args.filename ?? '');
-        if (!fs.existsSync(filePath)) {
+        // Only names listed in the bills folder, so a crafted name cannot open
+        // (on Windows, run) a file elsewhere.
+        if (!fs.readdirSync(BILLS_DIR).includes(args.filename)) {
             return {
                 content: [{
                     type: 'text',
@@ -1080,6 +1087,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 }],
             };
         }
+        const filePath = path.join(BILLS_DIR, args.filename);
         if (filePath.endsWith('.png')) {
             openFile(filePath);
             const jsonPath = filePath.replace(/\.png$/, '.json');
