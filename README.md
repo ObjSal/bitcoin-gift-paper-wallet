@@ -128,18 +128,18 @@ The project has comprehensive test coverage across JavaScript, Python, and end-t
 
 Workflow: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 
-**Required status check to enable:** `CI / All checks passed`
+**Required status check to enable:** `All checks passed`
 
 | Job | What it runs |
 |-----|----------------|
 | **Unit & MCP** | In-browser JS crypto suite (via Playwright runner), Python crypto tests, server security tests, Node + Python MCP server tests |
-| **GitHub Pages static** | Serves the site under `/bitcoin-gift-paper-wallet/` with **no Python backend**, mocks `mempool.space`, and checks generator/sweep/recover flows plus live-site security fixes (fragment WIF QR, legacy `?wif=` cleanup, CSP) |
+| **GitHub Pages static** | Serves the site under `/bitcoin-gift-paper-wallet/` with **no Python backend**, mocks `mempool.space`, and checks the generate, sweep and recover flows through signing and a mocked broadcast, plus the live-site security fixes (key only in the QR fragment, legacy `?wif=` cleanup, CSP) |
 | **Regtest** | Installs a verified Bitcoin Core release, then runs spending, API, Playwright UI, and MCP E2E suites |
 | **All checks passed** | Gate job that only succeeds when every job above is green |
 
 Skipped in CI (needs a funded private key outside CI): `tests/test_ui_playwright_testnet4.py`.
 
-MCP unit tests that look up empty fresh addresses still call `mempool.space` over the network (read-only; they never broadcast). The static Pages job fully mocks mempool instead.
+No CI test contacts `mempool.space`: the Pages and MCP server tests use canned responses, and the regtest suites use a local Bitcoin Core node.
 
 ```bash
 # JavaScript crypto tests (browser UI)
@@ -174,8 +174,8 @@ python3 tests/test_ui_playwright_testnet4.py --wif "cXXX..." --address "tb1q..."
 cd mcp && npm ci && cd ..
 node tests/test_mcp_server.js
 
-# Python MCP server tests (requires mcp==1.12.4 + Pillow; see CI pin)
-python3 -m pip install "mcp==1.12.4" "pydantic>=2.10,<2.12" Pillow
+# Python MCP server tests (requires the mcp 1.x SDK + Pillow)
+python3 -m pip install "mcp>=1.30,<2" Pillow
 python3 tests/test_mcp_server.py
 
 # MCP E2E tests (requires Bitcoin Core + npm ci in mcp/)
@@ -232,7 +232,7 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
 ### Option 3: Python manual setup (from source)
 
 ```bash
-pip install "mcp==1.12.4" "pydantic>=2.10,<2.12" Pillow
+pip install "mcp>=1.30,<2" Pillow
 ```
 
 Add to your Claude Desktop config:

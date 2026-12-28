@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -44,9 +46,8 @@ jobs:
       - name: Install Python packages
         run: |
           python3 -m pip install --upgrade pip
-          # mcp 1.12.x matches mcp_server.py's Server.list_tools / call_tool API.
-          # Newer mcp major lines removed those decorators; pin until the server is migrated.
-          python3 -m pip install "Pillow>=9.0" "playwright>=1.40" "mcp==1.12.4" "pydantic>=2.10,<2.12"
+          # mcp_server.py uses the Server.list_tools / call_tool decorators, which mcp 2.x lacks.
+          python3 -m pip install "Pillow>=9.0" "playwright>=1.40" "mcp>=1.30,<2"
 
       - name: Install Playwright Chromium
         run: python3 -m playwright install --with-deps chromium
@@ -76,6 +77,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -97,6 +100,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -137,7 +142,7 @@ jobs:
 
   # Single stable required check. Do not add path filters to this workflow —
   # a required check that skips would stay pending forever.
-  # GitHub shows this as: CI / All checks passed
+  # Branch protection matches the job name: All checks passed
   ci:
     name: All checks passed
     if: always()
