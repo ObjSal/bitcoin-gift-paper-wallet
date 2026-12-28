@@ -9,7 +9,6 @@ use so a red suite fails the job.
 from __future__ import annotations
 
 import pathlib
-import re
 import sys
 
 from playwright.sync_api import sync_playwright
@@ -19,51 +18,31 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 HTML = ROOT / "tests" / "test_bitcoin_crypto.html"
 
 
-def main() -> int:
-    if not HTML.is_file():
-        print(f"ERROR: missing {HTML}", file=sys.stderr)
-        return 1
+# Guards against checks silently not running. Update when adding or removing one.
+EXPECTED_CHECKS = 131
 
-    url = HTML.as_uri()
+
+def main() -> int:
+    page_errors = []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
-        page.goto(url, wait_until="load", timeout=60_000)
-        page.wait_for_function(
-            """() => {
-                const el = document.getElementById('summary');
-                return el && /\\d+\\/\\d+ passed/.test(el.textContent || '');
-            }""",
-            timeout=180_000,
-        )
-        summary = page.locator("#summary").inner_text().strip()
-        results = page.evaluate("() => window.__TEST_RESULTS__ || null")
+        page.on("pageerror", lambda e: page_errors.append(str(e)))
+        page.goto(HTML.as_uri(), wait_until="load", timeout=60_000)
+        page.wait_for_function("() => window.__TEST_RESULTS__", timeout=180_000)
+        results = page.evaluate("() => window.__TEST_RESULTS__")
         browser.close()
 
-    print(summary)
-    if results is not None:
-        print(
-            f"window.__TEST_RESULTS__: passed={results.get('passed')} "
-            f"failed={results.get('failed')}"
-        )
-        if results.get("failed"):
-            for name, msg in results.get("errors") or []:
-                print(f"  FAIL: {name}: {msg}", file=sys.stderr)
-            return 1
-        if results.get("passed", 0) < 1:
-            print("ERROR: no tests reported as passed", file=sys.stderr)
-            return 1
-        return 0
-
-    match = re.search(r"(\d+)/(\d+) passed,\s*(\d+) failed", summary)
-    if not match:
-        print(f"ERROR: could not parse summary: {summary!r}", file=sys.stderr)
+    passed, failed = results["passed"], results["failed"]
+    print(f"Results: {passed}/{passed + failed} passed, {failed} failed")
+    for name, msg in results["errors"]:
+        print(f"  FAIL: {name}: {msg}", file=sys.stderr)
+    for error in page_errors:
+        print(f"  PAGE ERROR: {error}", file=sys.stderr)
+    if passed + failed != EXPECTED_CHECKS:
+        print(f"ERROR: expected {EXPECTED_CHECKS} checks, got {passed + failed}", file=sys.stderr)
         return 1
-    passed, total, failed = map(int, match.groups())
-    if failed or passed != total or passed < 1:
-        print("ERROR: JavaScript crypto suite reported failures", file=sys.stderr)
-        return 1
-    return 0
+    return 1 if failed or page_errors else 0
 
 
 if __name__ == "__main__":

@@ -754,7 +754,7 @@ def main():
             print("  HTTP server stopped.")
         node.stop()
 
-    success = test_result.summary()
+    success = test_result.summary(expected=len(tests))
     sys.exit(0 if success else 1)
 
 

@@ -115,7 +115,7 @@ class Site:
     def _on_console(self, message):
         source = urlsplit(message.location.get("url", "")).path
         if message.type == "error" and source != HEALTH_PROBE:
-            self.problems.append(f"console error: {message.text}")
+            self.problems.append(f"console error at {source}: {message.text}")
 
     def _on_dialog(self, dialog):
         self.problems.append(f"alert: {dialog.message}")

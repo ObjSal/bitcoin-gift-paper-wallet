@@ -306,7 +306,7 @@ class TestResult:
         self.errors.append((name, msg))
         print(f"  ❌ FAIL: {name} — {msg}")
 
-    def summary(self):
+    def summary(self, expected):
         total = self.passed + self.failed
         print(f"\n{'='*60}")
         print(f"Results: {self.passed}/{total} passed, {self.failed} failed")
@@ -315,9 +315,9 @@ class TestResult:
             for name, msg in self.errors:
                 print(f"  - {name}: {msg}")
         print(f"{'='*60}")
-        if total == 0:
-            print("ERROR: no tests ran")
-        return total > 0 and self.failed == 0
+        if total != expected:
+            print(f"ERROR: expected {expected} results, got {total}")
+        return self.failed == 0 and total == expected
 
 
 def test_segwit_spending(node, result):
@@ -801,7 +801,7 @@ def main():
     finally:
         node.stop()
 
-    success = test_result.summary()
+    success = test_result.summary(expected=len(tests))
     sys.exit(0 if success else 1)
 
 

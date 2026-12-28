@@ -53,6 +53,10 @@ from bitcoin_crypto import (
 )
 
 
+# Guards against checks silently not running. Update when adding or removing one.
+EXPECTED_CHECKS = 59
+
+
 class TestResult:
     def __init__(self):
         self.passed = 0
@@ -77,7 +81,9 @@ class TestResult:
             for name, msg in self.errors:
                 print(f"  - {name}: {msg}")
         print(f"{'='*60}")
-        return self.failed == 0
+        if total != EXPECTED_CHECKS:
+            print(f"ERROR: expected {EXPECTED_CHECKS} checks, got {total}")
+        return self.failed == 0 and total == EXPECTED_CHECKS
 
 
 result = TestResult()
