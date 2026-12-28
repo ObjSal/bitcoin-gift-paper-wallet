@@ -773,7 +773,7 @@
         // Prefer the fragment (#wif=...) used by newly printed bills — fragments
         // are never sent to servers/CDN logs. Fall back to ?wif= for already-
         // printed bills. Always strip the key from the address bar immediately.
-        (function populateFromUrl() {
+        function populateFromUrl(discardCurrentBill) {
             const hash = window.location.hash.startsWith('#')
                 ? window.location.hash.slice(1) : window.location.hash;
             const fragmentParams = new URLSearchParams(hash);
@@ -783,13 +783,16 @@
             const network = fragmentParams.get('network') || queryParams.get('network');
             const type = fragmentParams.get('type') || queryParams.get('type');
 
-            if (wif) {
-                document.getElementById('wifInput').value = wif;
-            }
             if (network === 'mainnet' || network === 'testnet4' || network === 'regtest') {
                 const select = document.getElementById('networkSelect');
                 const opt = select.querySelector('option[value="' + network + '"]');
                 if (opt) select.value = network;
+                updateTipAddress();
+            }
+            // After the network is set, because reset() refetches its fee rates.
+            if (discardCurrentBill && wif) reset();
+            if (wif) {
+                document.getElementById('wifInput').value = wif;
             }
             if (type === 'segwit' || type === 'taproot' || type === 'taproot_tweaked') {
                 const radio = document.querySelector(
@@ -807,7 +810,12 @@
                     history.replaceState(null, '', clean.pathname + clean.search);
                 } catch (_) { /* ignore */ }
             }
-        })();
+        }
+        populateFromUrl(false);
+
+        // Opening another bill's link in this tab only changes the fragment, so
+        // the browser does not reload the page.
+        window.addEventListener('hashchange', () => populateFromUrl(true));
 
         // Dual-mode broadcast
         async function broadcastTx(rawHex, network) {

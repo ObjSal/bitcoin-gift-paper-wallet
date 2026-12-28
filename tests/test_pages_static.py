@@ -1,371 +1,424 @@
 #!/usr/bin/env python3
 """
-Static GitHub Pages simulation for the public site.
+Checks the public site the way GitHub Pages serves it.
 
-Serves the repo under /bitcoin-gift-paper-wallet/ (no Python backend), mocks
-mempool.space so CI never depends on or broadcasts to the real network, and
-checks the main client-side flows plus the live-site security fixes:
-  - new bill QR codes put WIF in the URL fragment, not the query string
-  - legacy ?wif= bills still populate the form and clear the address bar
-  - CSP meta is present and the flows produce no CSP violations / page errors
+Plain static hosting under /bitcoin-gift-paper-wallet/, no Python backend, and
+mempool.space replaced by canned responses, so nothing reaches (or broadcasts
+to) the real network. Covers generate, sweep and recover, plus the security
+fixes that reach the live site.
+
+Any page error, console error, CSP violation, alert or unmocked request fails
+the run. The one exception is the /api/health probe, which is expected to 404
+on static hosting.
+
+Usage:
+    python3 tests/test_pages_static.py
 """
 
-from __future__ import annotations
-
 import json
-import os
 import pathlib
-import shutil
-import socket
 import sys
 import tempfile
 import threading
+import traceback
+from contextlib import contextmanager
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright
 
-
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SUBPATH = "/bitcoin-gift-paper-wallet"
-# Deterministic mainnet compressed WIF for privkey=1 (also used in unit tests)
-TEST_WIF = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"
-TEST_SEGWIT_ADDR = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+sys.path.insert(0, str(ROOT / "server"))
+from bitcoin_crypto import _address_to_scriptpubkey  # noqa: E402
+
+SUBPATH = "bitcoin-gift-paper-wallet"
+PAGES = ["index.html", "sweep.html", "recover.html", "donate.html", "faucet.html"]
+DONATION_ADDRESS = "bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8"
+
+# Private keys 1 and 2, whose SegWit addresses are published test vectors.
+WIF_1 = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"
+ADDRESS_1 = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+WIF_2 = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU74NMTptX4"
+ADDRESS_2 = "bc1qq6hag67dl53wl99vzg42z8eyzfz2xlkvxechjp"
+
+UTXO_TXID = "11" * 32
+UTXO_SATS = 100_000
+FEE_RATE = 2
+BROADCAST_TXID = "ab" * 32
+HOSTILE_TXID = '<img src="https://evil.example/x" onerror="alert(1)">'
+
+HEALTH_PROBE = "/api/health"
 
 
-def find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+class Site:
+    """The static server, the fake mempool.space, and everything that went wrong."""
 
+    def __init__(self, context, base, served):
+        self.context = context
+        self.base = base
+        self.served = served      # request targets the static host saw
+        self.mempool = []         # (method, url, body) sent to mempool.space
+        self.funded = set()
+        self.broadcast_reply = BROADCAST_TXID
+        self.problems = []
 
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format, *args):  # noqa: A003
-        pass
+        context.route("**/*", self._route)
+        context.expose_binding(
+            "__reportCspViolation",
+            lambda _source, detail: self.problems.append(f"CSP violation: {detail}"))
+        context.add_init_script(
+            "document.addEventListener('securitypolicyviolation', e =>"
+            " window.__reportCspViolation(`${e.effectiveDirective} ${e.blockedURI}`));")
 
-
-def start_pages_server(port: int) -> tuple[ThreadingHTTPServer, pathlib.Path, threading.Thread]:
-    """Serve a temp tree that mirrors GitHub Pages project-site layout."""
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix="btc-pages-"))
-    link = tmp / "bitcoin-gift-paper-wallet"
-    link.symlink_to(ROOT, target_is_directory=True)
-
-    # Ensure directory listings aren't required; index resolves under the subpath.
-    os.chdir(tmp)
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), QuietHandler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    return httpd, tmp, thread
-
-
-def mock_mempool(page) -> None:
-    """Intercept mempool.space so CI never hits the real network."""
-
-    def handle(route):
-        method = route.request.method.upper()
-        full = route.request.url
-        path = full.split("mempool.space", 1)[-1]
-
-        if method == "GET" and path.endswith("/v1/fees/recommended"):
-            route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(
-                    {
-                        "fastestFee": 5,
-                        "halfHourFee": 3,
-                        "hourFee": 2,
-                        "economyFee": 1,
-                        "minimumFee": 1,
-                    }
-                ),
-            )
+    def _route(self, route):
+        request = route.request
+        if request.url.startswith(self.base):
+            route.continue_()
             return
-
-        if method == "GET" and "/address/" in path and path.rstrip("/").endswith("/utxo"):
-            route.fulfill(
-                status=200,
-                content_type="application/json",
-                body="[]",
-            )
+        url = urlsplit(request.url)
+        origin = f"{url.scheme}://{url.netloc}"
+        if self.base.startswith(origin) and url.path == HEALTH_PROBE:
+            route.continue_()
             return
+        if origin == "https://mempool.space":
+            self.mempool.append((request.method, request.url, request.post_data))
+            path = url.path.removeprefix("/testnet4")
+            if request.method == "GET" and path == "/api/v1/fees/recommended":
+                route.fulfill(json={"fastestFee": 5, "halfHourFee": 3, "hourFee": FEE_RATE})
+                return
+            if (request.method == "GET" and path.startswith("/api/address/")
+                    and path.endswith("/utxo")):
+                address = path.split("/")[3]
+                funded = [{"txid": UTXO_TXID, "vout": 0, "value": UTXO_SATS}]
+                route.fulfill(json=funded if address in self.funded else [])
+                return
+            if request.method == "POST" and path == "/api/tx":
+                route.fulfill(content_type="text/plain", body=self.broadcast_reply)
+                return
+        self.problems.append(f"unexpected request: {request.method} {request.url}")
+        route.abort()
 
-        if method == "POST" and path.rstrip("/").endswith("/tx"):
-            # Must never broadcast in this suite — reject if a test tries.
-            route.fulfill(
-                status=400,
-                content_type="text/plain",
-                body="broadcast blocked in static CI mock",
-            )
-            return
+    @contextmanager
+    def page(self):
+        page = self.context.new_page()
+        page.set_default_timeout(15_000)
+        page.on("pageerror", lambda e: self.problems.append(f"page error: {e}"))
+        page.on("console", self._on_console)
+        page.on("dialog", self._on_dialog)
+        try:
+            yield page
+            # Let events from the last action arrive before the page goes away.
+            page.wait_for_load_state("networkidle")
+        finally:
+            page.close()
 
-        route.fulfill(
-            status=404,
-            content_type="text/plain",
-            body=f"unmocked: {method} {path}",
-        )
+    def _on_console(self, message):
+        source = urlsplit(message.location.get("url", "")).path
+        if message.type == "error" and source != HEALTH_PROBE:
+            self.problems.append(f"console error: {message.text}")
 
-    page.route("https://mempool.space/**", handle)
+    def _on_dialog(self, dialog):
+        self.problems.append(f"alert: {dialog.message}")
+        dialog.dismiss()
 
+    def broadcasts(self):
+        return [body for method, _url, body in self.mempool if method == "POST"]
 
-def wait_ready(page, base: str) -> None:
-    page.goto(f"{base}/", wait_until="domcontentloaded", timeout=30_000)
-    page.wait_for_selector("#generateBtn", timeout=15_000)
-
-
-def test_csp_and_shell(page, base: str, errors: list, csp_violations: list) -> None:
-    page.goto(f"{base}/", wait_until="domcontentloaded")
-    csp = page.locator('meta[http-equiv="Content-Security-Policy"]').get_attribute("content")
-    assert csp and "default-src 'self'" in csp, f"missing/weak CSP on index: {csp!r}"
-    referrer = page.locator('meta[name="referrer"]').get_attribute("content")
-    assert referrer == "no-referrer", f"bad referrer policy: {referrer!r}"
-
-    page.goto(f"{base}/sweep.html", wait_until="domcontentloaded")
-    csp = page.locator('meta[http-equiv="Content-Security-Policy"]').get_attribute("content")
-    assert csp and "connect-src 'self' https://mempool.space" in csp
-
-    page.goto(f"{base}/recover.html", wait_until="domcontentloaded")
-    assert page.locator('meta[http-equiv="Content-Security-Policy"]').count() == 1
-
-    page.goto(f"{base}/donate.html", wait_until="domcontentloaded")
-    assert "bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8" in page.content()
-
-    assert not errors, f"page errors during shell loads: {errors}"
-    assert not csp_violations, f"CSP violations during shell loads: {csp_violations}"
-    print("PASS  CSP/referrer present on pages; donate address unchanged")
+    def assert_never_sent(self, secret):
+        for target in self.served:
+            assert secret not in target, f"private key sent to the web host: {target}"
+        for method, url, body in self.mempool:
+            assert secret not in url and secret not in (body or ""), \
+                f"private key sent to mempool.space: {method} {url}"
 
 
-def test_generate_qr_uses_fragment(page, base: str) -> None:
-    page.goto(f"{base}/", wait_until="domcontentloaded")
-    page.evaluate(
-        """() => {
-            window.__capturedQR = [];
-            const orig = QRGenerator.generateQR.bind(QRGenerator);
-            QRGenerator.generateQR = (content, ...rest) => {
-                window.__capturedQR.push(content);
-                return orig(content, ...rest);
-            };
-        }"""
-    )
-    # SegWit bill
-    page.click("#optSegwit")
+def parse_tx(raw_hex):
+    """Return ([(txid, vout)], [(sats, script_hex)]) of a serialized transaction."""
+    data = bytes.fromhex(raw_hex)
+    assert data[4:6] == b"\x00\x01", "expected a SegWit transaction"
+    pos = 6
+
+    def take(n):
+        nonlocal pos
+        pos += n
+        return data[pos - n:pos]
+
+    inputs, outputs = [], []
+    for _ in range(take(1)[0]):
+        txid, vout = take(32)[::-1].hex(), int.from_bytes(take(4), "little")
+        take(take(1)[0] + 4)
+        inputs.append((txid, vout))
+    for _ in range(take(1)[0]):
+        sats = int.from_bytes(take(8), "little")
+        outputs.append((sats, take(take(1)[0]).hex()))
+    return inputs, outputs
+
+
+def script(address):
+    return bytes(_address_to_scriptpubkey(address)).hex()
+
+
+def assert_broadcast(site, expected_outputs):
+    sent = site.broadcasts()
+    assert len(sent) == 1, f"expected one broadcast, got {len(sent)}"
+    inputs, outputs = parse_tx(sent[0])
+    assert inputs == [(UTXO_TXID, 0)], f"wrong inputs: {inputs}"
+    assert outputs == expected_outputs, f"wrong outputs: {outputs}"
+
+
+def assert_key_cleared(page):
+    page.wait_for_function("() => !location.href.includes('wif')")
+
+
+def assert_bill_loaded(page, wif, network, addr_type):
+    assert page.input_value("#wifInput") == wif
+    assert page.input_value("#networkSelect") == network
+    assert page.is_checked(f'input[name="addrType"][value="{addr_type}"]')
+    assert_key_cleared(page)
+
+
+def generate(page, base, wallet_type, backup=False):
+    """Generate a bill and return (wallet details by label, sweep QR content)."""
+    page.goto(f"{base}/")
+    page.evaluate("""() => {
+        window.__qr = [];
+        const original = QRGenerator.generateQR.bind(QRGenerator);
+        QRGenerator.generateQR = (content, ...rest) => {
+            window.__qr.push(content);
+            return original(content, ...rest);
+        };
+    }""")
+    page.click("#optTaproot" if wallet_type == "taproot" else "#optSegwit")
+    if backup:
+        page.check("#backupCheckbox")
     page.select_option("#networkSelect", "mainnet")
     page.click("#generateBtn")
-    page.wait_for_selector("#results.visible", timeout=15_000)
+    page.wait_for_selector("#results.visible")
     page.wait_for_function(
-        "() => { const img = document.getElementById('billImage'); return img && img.src && img.src.startsWith('data:image'); }",
-        timeout=15_000,
-    )
-    qrs = page.evaluate("() => window.__capturedQR.slice()")
-    assert qrs, "expected QR content to be captured during bill generation"
-    priv_qr = [q for q in qrs if "sweep.html" in q]
-    assert priv_qr, f"no sweep.html QR found in {qrs!r}"
-    url = priv_qr[-1]
-    assert "#" in url, f"sweep QR must use a fragment: {url}"
-    assert "?wif=" not in url, f"sweep QR must not put WIF in query string: {url}"
-    assert not re_search_query_wif(url), f"wif query before fragment: {url}"
-    frag = url.split("#", 1)[1]
-    params = parse_qs(frag)
-    assert "wif" in params and params["wif"][0], "fragment missing wif"
-    assert params.get("network", [None])[0] == "mainnet"
-    assert "?" not in url.split("#", 1)[0] or "wif=" not in url.split("#", 1)[0]
-    print("PASS  new bill QR embeds WIF in fragment only")
+        "() => document.getElementById('billImage').src.startsWith('data:image')")
+    rows = page.eval_on_selector_all("#walletDetails .detail-row", """rows => rows.map(r => [
+        r.querySelector('.label').textContent.trim(),
+        r.querySelector('.value').textContent.trim()])""")
+    sweep_links = [q for q in page.evaluate("() => window.__qr") if "sweep.html" in q]
+    assert len(sweep_links) == 1, f"expected one sweep QR, got {len(sweep_links)}"
+    return dict(rows), sweep_links[0]
 
 
-def re_search_query_wif(url: str) -> bool:
-    if "?" not in url:
-        return False
-    before_hash = url.split("#", 1)[0]
-    return "wif=" in before_hash
-
-
-def test_legacy_and_fragment_sweep_cleanup(page, base: str) -> None:
-    # Legacy query-string bill
-    legacy = (
-        f"{base}/sweep.html?wif={TEST_WIF}&network=mainnet&type=segwit"
-    )
-    page.goto(legacy, wait_until="domcontentloaded")
-    page.wait_for_function(
-        "() => document.getElementById('wifInput').value.length > 10",
-        timeout=10_000,
-    )
-    assert page.input_value("#wifInput") == TEST_WIF
-    assert page.input_value("#networkSelect") == "mainnet"
-    page.wait_for_function(
-        "() => !window.location.search.includes('wif=') && window.location.hash === ''",
-        timeout=5_000,
-    )
-    assert "wif=" not in page.url
-    print("PASS  legacy ?wif= bill populates form and clears address bar")
-
-    # Fragment bill (new format). Navigate away first so this is a full load —
-    # a same-document hash-only change would not re-run populateFromUrl.
-    page.goto(f"{base}/donate.html", wait_until="domcontentloaded")
-    frag = f"{base}/sweep.html#wif={TEST_WIF}&network=mainnet&type=segwit"
-    page.goto(frag, wait_until="domcontentloaded")
-    page.wait_for_function(
-        "() => document.getElementById('wifInput').value.length > 10",
-        timeout=10_000,
-    )
-    assert page.input_value("#wifInput") == TEST_WIF
-    page.wait_for_function(
-        "() => window.location.hash === '' && !window.location.search.includes('wif=')",
-        timeout=10_000,
-    )
-    assert "#wif=" not in page.url
-    print("PASS  fragment #wif= bill populates form and clears address bar")
-
-
-def test_sweep_and_recover_client_flows(page, base: str, errors: list, csp_violations: list) -> None:
-    errors.clear()
-    csp_violations.clear()
-
-    page.goto(f"{base}/sweep.html", wait_until="domcontentloaded")
-    page.fill("#wifInput", TEST_WIF)
-    page.check("input[name='addrType'][value='segwit']")
-    page.select_option("#networkSelect", "mainnet")
+def derive_and_check_balance(page, expected_address):
     page.click("#btnDerive")
-    page.wait_for_selector("#cardStep2:not(.hidden), #derivedAddress", timeout=15_000)
-    derived = page.locator("#derivedAddress").inner_text().strip()
-    assert derived == TEST_SEGWIT_ADDR, f"unexpected derived address: {derived}"
-
+    page.wait_for_selector("#cardStep2:not(.hidden)")
+    assert page.inner_text("#derivedAddress").strip() == expected_address
     page.click("#btnCheckBalance")
-    # Empty UTXO mock surfaces the zero-balance error path (no funds to sweep).
+    page.wait_for_selector("#cardStep3:not(.hidden)")
     page.wait_for_function(
-        """() => {
-            const err = document.getElementById('errorBox');
-            return err && !err.classList.contains('hidden')
-                && /No UTXOs found|balance is 0/i.test(err.textContent || '');
-        }""",
-        timeout=15_000,
-    )
-    print("PASS  sweep derive + mocked balance check")
+        "rate => document.getElementById('feeRate').value === rate", arg=str(FEE_RATE))
 
-    # Recover page: reconstruct requires backup + internal key — generate via page crypto
-    page.goto(f"{base}/", wait_until="domcontentloaded")
-    page.click("#optTaproot")
-    page.check("#backupCheckbox")
+
+def finish(page, button):
+    page.fill("#destAddress", ADDRESS_1)
+    page.click(button)
+    page.wait_for_selector("#cardResult:not(.hidden)")
+    assert page.inner_text("#resultHeading").strip() == "Transaction Broadcast"
+
+
+def assert_explorer_link(page):
+    link = page.locator("#resultBox a")
+    assert link.get_attribute("href") == f"https://mempool.space/tx/{BROADCAST_TXID}"
+    assert "noopener" in link.get_attribute("rel")
+
+
+# ── Tests ────────────────────────────────────────────────────────────────────
+
+def test_every_page_loads_with_csp(site):
+    for name in PAGES:
+        with site.page() as page:
+            page.goto(f"{site.base}/{name}")
+            csp = page.get_attribute('meta[http-equiv="Content-Security-Policy"]', "content")
+            directives = dict(d.strip().split(" ", 1) for d in csp.split(";") if d.strip())
+            assert directives["default-src"] == "'self'", name
+            assert directives["connect-src"] == "'self' https://mempool.space", name
+            assert directives["object-src"] == "'none'", name
+            assert page.get_attribute('meta[name="referrer"]', "content") == "no-referrer", name
+            if name == "donate.html":
+                assert DONATION_ADDRESS in page.content(), "donation address changed"
+
+
+def test_new_bill_sweeps_without_sending_key(site):
+    for wallet_type in ("segwit", "taproot"):
+        site.mempool.clear()
+        with site.page() as page:
+            details, link = generate(page, site.base, wallet_type)
+        url = urlsplit(link)
+        assert not url.query, f"QR link has a query string: {url.query.split('=')[0]}"
+        params = {k: v[0] for k, v in parse_qs(url.fragment).items()}
+        wif = params["wif"]
+        address = details["Address"]
+        site.funded.add(address)
+
+        with site.page() as page:
+            page.goto(link)
+            assert_bill_loaded(page, wif, "mainnet", params["type"])
+            derive_and_check_balance(page, address)
+            finish(page, "#btnSweep")
+            assert_explorer_link(page)
+
+        tip = UTXO_SATS * 99 // 10_000
+        vsize = 142 if wallet_type == "segwit" else 143
+        assert_broadcast(site, [
+            (UTXO_SATS - tip - vsize * FEE_RATE, script(ADDRESS_1)),
+            (tip, script(DONATION_ADDRESS)),
+        ])
+        site.assert_never_sent(wif)
+
+
+def test_legacy_bill_loads_and_clears_key(site):
+    with site.page() as page:
+        page.goto(f"{site.base}/sweep.html?wif={WIF_1}&network=mainnet&type=segwit")
+        assert_bill_loaded(page, WIF_1, "mainnet", "segwit")
+        site.funded.add(ADDRESS_1)
+        derive_and_check_balance(page, ADDRESS_1)
+        page.reload()
+    # Only the link printed on the old bill carries the key; nothing after it does.
+    leaks = [target for target in site.served if WIF_1 in target]
+    assert len(leaks) == 1, f"key sent {len(leaks)} times, expected only the first request"
+
+
+def test_second_bill_in_the_same_tab(site):
+    site.funded.add(ADDRESS_1)
+    with site.page() as page:
+        page.goto(f"{site.base}/sweep.html#wif={WIF_1}&network=mainnet&type=segwit")
+        assert_bill_loaded(page, WIF_1, "mainnet", "segwit")
+        derive_and_check_balance(page, ADDRESS_1)
+
+        page.goto(f"{site.base}/sweep.html#wif={WIF_2}&network=testnet4&type=taproot")
+        page.wait_for_selector("#cardStep1:not(.hidden)")
+        assert_bill_loaded(page, WIF_2, "testnet4", "taproot")
+        assert page.input_value("#tipAddress").startswith("tb1q"), "tip address on wrong network"
+
+        page.goto(f"{site.base}/sweep.html#wif={WIF_2}&network=mainnet&type=segwit")
+        assert_bill_loaded(page, WIF_2, "mainnet", "segwit")
+        assert page.input_value("#tipAddress") == DONATION_ADDRESS
+        page.click("#btnDerive")
+        page.wait_for_selector("#cardStep2:not(.hidden)")
+        assert page.inner_text("#derivedAddress").strip() == ADDRESS_2
+    site.assert_never_sent(WIF_1)
+    site.assert_never_sent(WIF_2)
+
+
+def test_testnet4_bill_uses_testnet4_tip_address(site):
+    with site.page() as page:
+        page.goto(f"{site.base}/sweep.html#wif={WIF_1}&network=testnet4&type=segwit")
+        assert_bill_loaded(page, WIF_1, "testnet4", "segwit")
+        assert page.input_value("#tipAddress").startswith("tb1q")
+
+
+def test_empty_bill_reports_zero_balance(site):
+    with site.page() as page:
+        page.goto(f"{site.base}/sweep.html#wif={WIF_1}&network=mainnet&type=segwit")
+        page.click("#btnDerive")
+        page.click("#btnCheckBalance")
+        page.wait_for_selector("#errorBox:not(.hidden)")
+        assert "No UTXOs found" in page.inner_text("#errorBox")
+    assert not site.broadcasts()
+
+
+def recover(site, page):
+    details, _link = generate(page, site.base, "taproot", backup=True)
+    backup_wif = details["Backup Private Key (WIF)"]
+    site.funded.add(details["Address"])
+    page.goto(f"{site.base}/recover.html")
+    page.fill("#backupWifInput", backup_wif)
+    page.fill("#internalPubkeyInput", details["Internal Public Key"])
     page.select_option("#networkSelect", "mainnet")
-    page.click("#generateBtn")
-    page.wait_for_function(
-        "() => { const img = document.getElementById('billImage'); return img && img.src.startsWith('data:image'); }",
-        timeout=15_000,
-    )
-    page.wait_for_selector("#results.visible #walletDetails .detail-row", timeout=15_000)
-    backup = page.evaluate(
-        """() => {
-            const rows = [...document.querySelectorAll('#walletDetails .detail-row')];
-            const get = (label) => {
-                const row = rows.find(r => (r.querySelector('.label')?.textContent || '') === label);
-                return row?.querySelector('.value')?.textContent?.trim() || null;
-            };
-            return {
-                address: get('Address'),
-                backup_wif: get('Backup Private Key (WIF)'),
-                internal_pubkey_hex: get('Internal Public Key'),
-            };
-        }"""
-    )
-    assert backup and backup.get("backup_wif") and backup.get("internal_pubkey_hex"), (
-        f"failed to read backup material from generator: {backup!r}"
-    )
-
-    page.goto(f"{base}/recover.html", wait_until="domcontentloaded")
-    page.fill("#backupWifInput", backup["backup_wif"])
-    page.fill("#internalPubkeyInput", backup["internal_pubkey_hex"])
-    page.select_option("#networkSelect", "mainnet")
-    page.click("#btnDerive")
-    page.wait_for_selector("#cardStep2:not(.hidden), #derivedAddress", timeout=15_000)
-    reconstructed = page.locator("#derivedAddress").inner_text().strip()
-    assert reconstructed == backup["address"], (
-        f"reconstructed {reconstructed} != generated {backup['address']}"
-    )
-    print("PASS  recover reconstruct matches generated taproot+backup wallet")
-
-    assert not errors, f"page errors during flows: {errors}"
-    assert not csp_violations, f"CSP violations during flows: {csp_violations}"
-    print("PASS  no page errors or CSP violations during main flows")
+    derive_and_check_balance(page, details["Address"])
+    finish(page, "#btnRecover")
+    return backup_wif
 
 
-def main() -> int:
-    port = find_free_port()
-    httpd, tmp, _thread = start_pages_server(port)
-    base = f"http://127.0.0.1:{port}{SUBPATH}"
-    print(f"Serving static site at {base}/")
+def test_recover_with_backup_key(site):
+    with site.page() as page:
+        backup_wif = recover(site, page)
+        assert_explorer_link(page)
+    assert_broadcast(site, [(UTXO_SATS - 161 * FEE_RATE, script(ADDRESS_1))])
+    site.assert_never_sent(backup_wif)
 
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+
+def test_hostile_txid_is_shown_as_text(site):
+    site.broadcast_reply = HOSTILE_TXID
+    site.funded.add(ADDRESS_1)
+    with site.page() as page:
+        page.goto(f"{site.base}/sweep.html#wif={WIF_1}&network=mainnet&type=segwit")
+        derive_and_check_balance(page, ADDRESS_1)
+        finish(page, "#btnSweep")
+        assert HOSTILE_TXID in page.inner_text("#resultBox")
+        assert page.locator("#resultBox img, #resultBox a").count() == 0
+    with site.page() as page:
+        recover(site, page)
+        assert HOSTILE_TXID in page.inner_text("#resultBox")
+        assert page.locator("#resultBox img, #resultBox a").count() == 0
+
+
+TESTS = [
+    test_every_page_loads_with_csp,
+    test_new_bill_sweeps_without_sending_key,
+    test_legacy_bill_loads_and_clears_key,
+    test_second_bill_in_the_same_tab,
+    test_testnet4_bill_uses_testnet4_tip_address,
+    test_empty_bill_reports_zero_balance,
+    test_recover_with_backup_key,
+    test_hostile_txid_is_shown_as_text,
+]
+
+
+@contextmanager
+def static_host():
+    """Serve the repo under the project-site subpath; yield (base URL, request log)."""
+    served = []
+
+    class Handler(SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            served.append(self.path)
+            super().do_GET()
+
+    with tempfile.TemporaryDirectory(prefix="btc-pages-") as tmp:
+        (pathlib.Path(tmp) / SUBPATH).symlink_to(ROOT, target_is_directory=True)
+        httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0), lambda *args: Handler(*args, directory=tmp))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{httpd.server_port}/{SUBPATH}", served
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+def main():
+    failed = 0
+    with static_host() as (base, served), sync_playwright() as p:
+        print(f"Serving static site at {base}/")
+        browser = p.chromium.launch()
+        for test in TESTS:
+            served.clear()
             context = browser.new_context()
-            page = context.new_page()
-
-            errors: list[str] = []
-            csp_violations: list[str] = []
-
-            page.on("pageerror", lambda exc: errors.append(str(exc)))
-
-            def on_console(msg):
-                if msg.type != "error":
-                    return
-                text = msg.text or ""
-                # Expected on the static GitHub Pages deploy: dual-mode pages
-                # probe /api/health and soft-fail into client-only mode.
-                lowered = text.lower()
-                if "favicon" in lowered:
-                    return
-                if "failed to load resource" in lowered and "404" in lowered:
-                    return
-                errors.append(f"console.{msg.type}: {text}")
-
-            page.on("console", on_console)
-
-            # Chromium emits securitypolicyviolation as a JS event — hook in-page.
-            page.add_init_script(
-                """
-                window.__cspViolations = [];
-                document.addEventListener('securitypolicyviolation', (e) => {
-                    window.__cspViolations.push({
-                        violatedDirective: e.violatedDirective,
-                        blockedURI: e.blockedURI,
-                        effectiveDirective: e.effectiveDirective,
-                    });
-                });
-                """
-            )
-
-            mock_mempool(page)
-            wait_ready(page, base)
-
-            test_csp_and_shell(page, base, errors, csp_violations)
-            # Refresh CSP violation buffer from page after each major section
-            def pull_csp():
-                vals = page.evaluate("() => (window.__cspViolations || []).splice(0)")
-                csp_violations.extend(vals or [])
-
-            errors.clear()
-            pull_csp()
-            test_generate_qr_uses_fragment(page, base)
-            pull_csp()
-            assert not csp_violations, f"CSP violations after generate: {csp_violations}"
-
-            test_legacy_and_fragment_sweep_cleanup(page, base)
-            pull_csp()
-
-            test_sweep_and_recover_client_flows(page, base, errors, csp_violations)
-            pull_csp()
-            assert not csp_violations, f"CSP violations: {csp_violations}"
-
-            browser.close()
-        print("\nAll static GitHub Pages checks passed.")
-        return 0
-    except Exception as exc:
-        print(f"\nFAIL: {exc}", file=sys.stderr)
-        return 1
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        os.chdir(ROOT)
-        shutil.rmtree(tmp, ignore_errors=True)
+            site = Site(context, base, served)
+            try:
+                test(site)
+                assert not site.problems, "\n  ".join(["unexpected:", *site.problems])
+                print(f"PASS  {test.__name__}")
+            except Exception:
+                failed += 1
+                print(f"FAIL  {test.__name__}")
+                traceback.print_exc()
+                for problem in site.problems:
+                    print(f"  {problem}")
+            finally:
+                context.close()
+        browser.close()
+    print(f"\n{len(TESTS) - failed}/{len(TESTS)} passed, {failed} failed")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
