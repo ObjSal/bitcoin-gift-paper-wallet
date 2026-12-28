@@ -2,7 +2,7 @@
 
 ## One-Click Install (.mcpb bundle)
 
-Download `bitcoin-gift-wallet.mcpb` from the [latest GitHub release](https://github.com/ObjSal/bitcoin-gift-wallet/releases) and double-click to install in Claude Desktop. No Node.js, npm, or manual configuration required.
+Download `bitcoin-gift-wallet.mcpb` from the [latest GitHub release](https://github.com/ByteApps/bitcoin-gift-paper-wallet/releases) and double-click to install in Claude Desktop. No Node.js, npm, or manual configuration required.
 
 ---
 
@@ -15,7 +15,7 @@ Two MCP server implementations are provided: **Node.js** (recommended) and **Pyt
 ### 1. Install dependencies (one-time)
 
 ```bash
-cd bitcoin-gift-wallet/mcp
+cd bitcoin-gift-paper-wallet/mcp
 npm install
 ```
 
@@ -32,7 +32,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
   "mcpServers": {
     "bitcoin-gift-wallet": {
       "command": "node",
-      "args": ["/path/to/bitcoin-gift-wallet/mcp/mcp_server.js"]
+      "args": ["/path/to/bitcoin-gift-paper-wallet/mcp/mcp_server.js"]
     }
   }
 }
@@ -47,7 +47,7 @@ Add to `.claude/settings.local.json` or `~/.claude/settings.json`:
   "mcpServers": {
     "bitcoin-gift-wallet": {
       "command": "node",
-      "args": ["/path/to/bitcoin-gift-wallet/mcp/mcp_server.js"]
+      "args": ["/path/to/bitcoin-gift-paper-wallet/mcp/mcp_server.js"]
     }
   }
 }
@@ -74,7 +74,7 @@ pip install "mcp>=1.30,<2" Pillow
   "mcpServers": {
     "bitcoin-gift-wallet": {
       "command": "python3",
-      "args": ["/path/to/bitcoin-gift-wallet/mcp/mcp_server.py"]
+      "args": ["/path/to/bitcoin-gift-paper-wallet/mcp/mcp_server.py"]
     }
   }
 }
@@ -93,7 +93,7 @@ To override the URL (e.g., different port or remote server), add an `env` block 
   "mcpServers": {
     "bitcoin-gift-wallet": {
       "command": "node",
-      "args": ["/path/to/mcp_server.js"],
+      "args": ["/path/to/bitcoin-gift-paper-wallet/mcp/mcp_server.js"],
       "env": {
         "REGTEST_SERVER_URL": "http://127.0.0.1:9090"
       }
@@ -109,7 +109,7 @@ For Claude Code, set the env var in `.claude/settings.local.json`:
   "mcpServers": {
     "bitcoin-gift-wallet": {
       "command": "node",
-      "args": ["/path/to/bitcoin-gift-wallet/mcp/mcp_server.js"],
+      "args": ["/path/to/bitcoin-gift-paper-wallet/mcp/mcp_server.js"],
       "env": {
         "REGTEST_SERVER_URL": "http://127.0.0.1:8080"
       }

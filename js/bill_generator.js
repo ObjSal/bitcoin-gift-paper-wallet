@@ -17,7 +17,7 @@ const BILL_HEIGHT = 784;
 // Fallback sweep page URL for bill QR codes (used when window.location is
 // not available, e.g. Node.js / test environments).  When running in a
 // browser, the QR always uses window.location so it matches the current host.
-const SWEEP_PAGE_URL = 'https://ObjSal.github.io/bitcoin-gift-paper-wallet/sweep.html';
+const SWEEP_PAGE_URL = 'https://byteapps.com/bitcoin-gift-paper-wallet/sweep.html';
 
 const ADDRESS_QR_BOX    = { x1: 35,   y1: 469, x2: 319,  y2: 752 };  // 284×284
 const PRIVKEY_QR_BOX    = { x1: 1525, y1: 40,  x2: 1808, y2: 324 };  // 284×285
@@ -295,8 +295,8 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
  */
 function buildSweepQrContent(privateKeyWif, network, addressType, isTweaked, sweepBase) {
     // Use the current host so the QR works whether the site is served
-    // from GitHub Pages, a local Python server, or any other origin.
-    // Falls back to the GitHub Pages URL when window.location is unavailable.
+    // from the published Pages site, a local Python server, or any other origin.
+    // Falls back to the published site URL when window.location is unavailable.
     if (!sweepBase) {
         if (typeof window !== 'undefined' && window.location) {
             sweepBase = new URL('sweep.html', window.location.href).href;

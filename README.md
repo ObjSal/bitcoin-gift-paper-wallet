@@ -34,11 +34,11 @@ Each bill includes the public address (as text + QR code) on the front and the p
 
 ### Option 1: Use the Website (easiest)
 
-Visit **[ObjSal.github.io/bitcoin-gift-paper-wallet](https://ObjSal.github.io/bitcoin-gift-paper-wallet/)** — no install needed. Works with mainnet and testnet4. All crypto runs in your browser.
+Visit **[byteapps.com/bitcoin-gift-paper-wallet](https://byteapps.com/bitcoin-gift-paper-wallet/)** — no install needed. Works with mainnet and testnet4. All crypto runs in your browser.
 
 ### Option 2: Claude Desktop / Claude Code (via MCP)
 
-Download `bitcoin-gift-wallet.mcpb` from the [latest GitHub release](https://github.com/ObjSal/bitcoin-gift-wallet/releases) and double-click to install. Then ask Claude:
+Download `bitcoin-gift-wallet.mcpb` from the [latest GitHub release](https://github.com/ByteApps/bitcoin-gift-paper-wallet/releases) and double-click to install. Then ask Claude:
 
 - *"Generate a bitcoin paper wallet"*
 - *"Create a taproot wallet with a backup key"*
@@ -50,8 +50,8 @@ See the [MCP Server](#mcp-server-claude-desktop--claude-code) section for manual
 
 ```bash
 # Clone the repo
-git clone https://github.com/ObjSal/bitcoin-gift-paper-wallet.git
-cd bitcoin-gift-wallet
+git clone https://github.com/ByteApps/bitcoin-gift-paper-wallet.git
+cd bitcoin-gift-paper-wallet
 
 # Serve with any static file server
 python3 -m http.server 8080
@@ -212,9 +212,9 @@ Generate paper wallets directly from Claude using [MCP](https://modelcontextprot
 
 ### Option 1: Download the .mcpb bundle (easiest)
 
-Download `bitcoin-gift-wallet.mcpb` from the [latest GitHub release](https://github.com/ObjSal/bitcoin-gift-wallet/releases) and double-click to install in Claude Desktop. No extra software required — Claude Desktop includes its own Node.js runtime.
+Download `bitcoin-gift-wallet.mcpb` from the [latest GitHub release](https://github.com/ByteApps/bitcoin-gift-paper-wallet/releases) and double-click to install in Claude Desktop. No extra software required — Claude Desktop includes its own Node.js runtime.
 
-> **Note:** The .mcpb bundle includes pre-compiled native binaries for macOS (ARM & Intel), Windows (x64), and Linux (x64 & ARM64). It has been tested on macOS — if you encounter issues on Windows or Linux, please [open an issue](https://github.com/ObjSal/bitcoin-gift-wallet/issues) so we can fix it.
+> **Note:** The .mcpb bundle includes pre-compiled native binaries for macOS (ARM & Intel), Windows (x64), and Linux (x64 & ARM64). It has been tested on macOS — if you encounter issues on Windows or Linux, please [open an issue](https://github.com/ByteApps/bitcoin-gift-paper-wallet/issues) so we can fix it.
 
 ### Option 2: Node.js manual setup (from source)
 
@@ -229,7 +229,7 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
   "mcpServers": {
     "bitcoin-gift-wallet": {
       "command": "node",
-      "args": ["/path/to/bitcoin-gift-wallet/mcp/mcp_server.js"]
+      "args": ["/path/to/bitcoin-gift-paper-wallet/mcp/mcp_server.js"]
     }
   }
 }
@@ -248,7 +248,7 @@ Add to your Claude Desktop config:
   "mcpServers": {
     "bitcoin-gift-wallet": {
       "command": "python3",
-      "args": ["/path/to/bitcoin-gift-wallet/mcp/mcp_server.py"]
+      "args": ["/path/to/bitcoin-gift-paper-wallet/mcp/mcp_server.py"]
     }
   }
 }
