@@ -23,7 +23,7 @@ fi
 # Check template image
 if [ ! -f "assets/bill_template.png" ]; then
     echo "ERROR: assets/bill_template.png not found in $(pwd)"
-    echo "Make sure to run this from the bitcoin-gift-wallet directory."
+    echo "Make sure to run this from the bitcoin-gift-paper-wallet directory."
     exit 1
 fi
 
