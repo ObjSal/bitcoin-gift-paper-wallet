@@ -390,9 +390,7 @@ Building and maintaining zero-dependency Bitcoin tools takes time, caffeine, and
 
 <img src="assets/donate_qr.png" alt="Donate Bitcoin" width="200">
 
-**`bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8`**
-
-*This address was generated using ₿itcoin Gift Paper Wallet*
+**`bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f`**
 
 </div>
 

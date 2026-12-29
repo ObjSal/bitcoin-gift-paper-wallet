@@ -167,20 +167,6 @@
             margin-top: 0.3rem;
         }
 
-        .generated-with {
-            text-align: center;
-            margin-top: 1.5rem;
-            font-size: 0.85rem;
-            color: var(--text-secondary);
-            font-style: italic;
-        }
-
-        .generated-with .highlight {
-            color: var(--btc-orange);
-            font-style: normal;
-            font-weight: 600;
-        }
-
         @media (max-width: 600px) {
             .container { padding: 1rem; }
             header h1 { font-size: 1.5rem; }
@@ -229,13 +215,9 @@
                 <div id="qrCode"></div>
                 <div class="address-label" style="margin-top: 1rem;">Bitcoin Address (SegWit)</div>
                 <div class="address-display" id="addressDisplay" onclick="copyAddress()">
-                    bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8
+                    bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f
                 </div>
                 <div class="copy-hint" id="copyHint">Click to copy</div>
-            </div>
-
-            <div class="generated-with">
-                This address was generated using <span class="highlight">&#x20BF;itcoin Gift Paper Wallet</span>
             </div>
         </div>
     </div>
@@ -247,7 +229,7 @@
 
     <script src="js/qr_generator.js"></script>
     <script>
-        const ADDRESS = 'bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8';
+        const ADDRESS = 'bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f';
         const BIP21_URI = 'bitcoin:' + ADDRESS;
 
         // Generate QR code on load using BIP21 URI (bitcoin:address)

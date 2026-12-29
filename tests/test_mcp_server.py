@@ -22,7 +22,12 @@ from mcp.client.stdio import stdio_client, StdioServerParameters
 
 
 # Guards against tests silently not running. Update when adding or removing one.
-EXPECTED_TESTS = 17
+EXPECTED_TESTS = 18
+
+DONATION_ADDRESS = "bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f"
+OLD_DONATION_ADDRESS = "bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8"
+TESTNET4_TIP_ADDRESS = "tb1q2ylq48ne37ng9clds23xjcrxp8hmn707j5vpyk"
+REGTEST_TIP_ADDRESS = "bcrt1qrx4ree6dujheqmpd62cnws9zs0eak8v7vtuhv9"
 
 passed = 0
 failed = 0
@@ -64,6 +69,24 @@ async def run_tests():
             await session.initialize()
 
             generated_files = []
+
+            # ── test_mainnet_tip_address ──────────────────────────────
+            try:
+                server_path = os.path.join(PROJECT_ROOT, "mcp", "mcp_server.py")
+                with open(server_path, encoding="utf-8") as f:
+                    server_source = f.read()
+                assert DONATION_ADDRESS in server_source, (
+                    "mcp_server.py missing new mainnet tip address")
+                assert OLD_DONATION_ADDRESS not in server_source, (
+                    "mcp_server.py still has old mainnet tip address")
+                assert f'"mainnet":  "{DONATION_ADDRESS}"' in server_source or (
+                    f'"mainnet": "{DONATION_ADDRESS}"' in server_source
+                ), "mcp_server.py mainnet tip address assignment missing"
+                assert TESTNET4_TIP_ADDRESS in server_source, "testnet4 tip address changed"
+                assert REGTEST_TIP_ADDRESS in server_source, "regtest tip address changed"
+                pass_test("mainnet tip/donation address is ByteApps address")
+            except Exception as e:
+                fail_test("mainnet tip/donation address", e)
 
             # ── test_list_tools ───────────────────────────────────────
             try:
