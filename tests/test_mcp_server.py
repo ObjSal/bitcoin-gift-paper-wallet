@@ -22,10 +22,13 @@ from mcp.client.stdio import stdio_client, StdioServerParameters
 
 
 # Guards against tests silently not running. Update when adding or removing one.
-EXPECTED_TESTS = 18
+EXPECTED_TESTS = 19
 
 DONATION_ADDRESS = "bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f"
 OLD_DONATION_ADDRESS = "bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8"
+
+with open(os.path.join(PROJECT_ROOT, "mcp", "manifest.json"), encoding="utf-8") as _mf:
+    MANIFEST_VERSION = json.load(_mf)["version"]
 
 passed = 0
 failed = 0
@@ -102,9 +105,20 @@ async def run_tests():
 
     async with stdio_client(server_params) as (read, write):
         async with ClientSession(read, write) as session:
-            await session.initialize()
+            init_result = await session.initialize()
 
             generated_files = []
+
+            # ── test_initialize_version ───────────────────────────────
+            try:
+                info = init_result.serverInfo
+                assert info is not None, "Missing serverInfo"
+                assert info.version == MANIFEST_VERSION, (
+                    f"Expected server version {MANIFEST_VERSION}, got {info.version}")
+                assert info.name == "bitcoin-gift-wallet", f"Bad server name: {info.name}"
+                pass_test(f"initialize version matches manifest ({MANIFEST_VERSION})")
+            except Exception as e:
+                fail_test("initialize version", e)
 
             # ── test_donate_qr_modules ────────────────────────────────
             try:

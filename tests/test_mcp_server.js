@@ -25,7 +25,10 @@ const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
 const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 17;
+const EXPECTED_TESTS = 19;
+
+const MANIFEST_PATH = path.join(PROJECT_ROOT, 'mcp', 'manifest.json');
+const MANIFEST_VERSION = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')).version;
 
 let passed = 0;
 let failed = 0;
@@ -66,6 +69,26 @@ async function main() {
 
     // Track generated files for cleanup
     const generatedFiles = [];
+
+    // ── test_initialize_version_repo ─────────────────────────────────────
+    try {
+        const info = client.getServerVersion();
+        assert(info && info.version === MANIFEST_VERSION,
+            `Expected server version ${MANIFEST_VERSION}, got ${info && info.version}`);
+        assert(info.name === 'bitcoin-gift-wallet', `Bad server name: ${info.name}`);
+        // Bill Viewer HTML embeds the same package version
+        const resources = await client.listResources();
+        const billViewer = (resources.resources || []).find(r =>
+            r.uri === 'ui://bitcoin-gift-wallet/bill-viewer.html');
+        assert(billViewer, 'Missing Bill Viewer resource');
+        const read = await client.readResource({ uri: billViewer.uri });
+        const html = read.contents[0].text;
+        assert(html.includes(`version: "${MANIFEST_VERSION}"`),
+            `Bill Viewer HTML missing version ${MANIFEST_VERSION}`);
+        assert(!html.includes('version: "1.0.0"') || MANIFEST_VERSION === '1.0.0',
+            'Bill Viewer HTML still hardcodes 1.0.0');
+        pass(`initialize version matches manifest (${MANIFEST_VERSION}, repo layout)`);
+    } catch (e) { fail('initialize version (repo)', e.message); }
 
     // ── test_list_tools ──────────────────────────────────────────────────
     try {
@@ -321,6 +344,36 @@ async function main() {
     }
 
     await client.close();
+
+    // ── test_initialize_version_bundle ───────────────────────────────────
+    // Mimic .mcpb layout: manifest.json at root, server/index.js entry point.
+    try {
+        const os = require('os');
+        const bundleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpb-version-'));
+        const serverDir = path.join(bundleRoot, 'server');
+        fs.mkdirSync(serverDir);
+        fs.copyFileSync(MANIFEST_PATH, path.join(bundleRoot, 'manifest.json'));
+        fs.copyFileSync(SERVER_PATH, path.join(serverDir, 'index.js'));
+        fs.symlinkSync(path.join(PROJECT_ROOT, 'js'), path.join(bundleRoot, 'js'));
+        fs.symlinkSync(path.join(PROJECT_ROOT, 'assets'), path.join(bundleRoot, 'assets'));
+        fs.symlinkSync(path.join(PROJECT_ROOT, 'mcp', 'node_modules'),
+            path.join(bundleRoot, 'node_modules'));
+
+        const bundleTransport = new StdioClientTransport({
+            command: 'node',
+            args: ['--require', MOCK_MEMPOOL, path.join(serverDir, 'index.js')],
+            cwd: bundleRoot,
+            env: { ...process.env, HOME: bundleRoot },
+        });
+        const bundleClient = new Client({ name: 'bundle-test', version: '1.0.0' });
+        await bundleClient.connect(bundleTransport);
+        const info = bundleClient.getServerVersion();
+        assert(info && info.version === MANIFEST_VERSION,
+            `Bundle server version ${info && info.version} != ${MANIFEST_VERSION}`);
+        await bundleClient.close();
+        fs.rmSync(bundleRoot, { recursive: true, force: true });
+        pass(`initialize version matches manifest (${MANIFEST_VERSION}, bundle layout)`);
+    } catch (e) { fail('initialize version (bundle)', e.message); }
 
     console.log(`\n${'='.repeat(60)}`);
     console.log(`Results: ${passed}/${passed + failed} passed, ${failed} failed`);
