@@ -54,7 +54,7 @@ from bitcoin_crypto import (
 
 
 # Guards against checks silently not running. Update when adding or removing one.
-EXPECTED_CHECKS = 61
+EXPECTED_CHECKS = 59
 
 
 class TestResult:
@@ -809,34 +809,6 @@ if k_max.to_bytes(32, "big") == expected_k_max:
     result.ok("RFC 6979 k for x=1, h=0xff..ff matches bits2octets vector")
 else:
     result.fail("RFC 6979 k (max)", f"got {k_max.to_bytes(32, 'big').hex()}")
-
-
-# ============================================================
-# Donation QR asset (README / donate page static image)
-# ============================================================
-from io import BytesIO
-from qr_generator import generate_qr, qr_to_image, EC_M
-
-DONATION_ADDRESS = "bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f"
-OLD_DONATION_ADDRESS = "bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8"
-QR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "donate_qr.png")
-
-expected_qr = qr_to_image(generate_qr(DONATION_ADDRESS, EC_M), module_size=8, border=4)
-buf = BytesIO()
-expected_qr.save(buf, format="PNG")
-with open(QR_PATH, "rb") as f:
-    actual_qr = f.read()
-if actual_qr == buf.getvalue():
-    result.ok("donate_qr.png matches raw mainnet donation address (border=4, module=8)")
-else:
-    result.fail("donate_qr.png", "does not match regenerated QR for new donation address")
-
-with open(QR_PATH, "rb") as f:
-    qr_bytes = f.read()
-if OLD_DONATION_ADDRESS.encode() in qr_bytes or OLD_DONATION_ADDRESS.upper().encode() in qr_bytes:
-    result.fail("donate_qr.png", "still contains old donation address bytes")
-else:
-    result.ok("donate_qr.png does not embed old donation address as plain text")
 
 
 # ============================================================

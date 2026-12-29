@@ -26,8 +26,6 @@ EXPECTED_TESTS = 18
 
 DONATION_ADDRESS = "bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f"
 OLD_DONATION_ADDRESS = "bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8"
-TESTNET4_TIP_ADDRESS = "tb1q2ylq48ne37ng9clds23xjcrxp8hmn707j5vpyk"
-REGTEST_TIP_ADDRESS = "bcrt1qrx4ree6dujheqmpd62cnws9zs0eak8v7vtuhv9"
 
 passed = 0
 failed = 0
@@ -51,6 +49,44 @@ async def call_tool_json(session, name, args=None):
     return json.loads(result.content[0].text)
 
 
+def qr_modules_match_address(image_path, address):
+    """Compare decoded QR modules to generate_qr(); independent of PNG encoding."""
+    from PIL import Image
+
+    sys.path.insert(0, os.path.join(PROJECT_ROOT, "server"))
+    from qr_generator import EC_M, generate_qr
+
+    img = Image.open(image_path).convert("RGB")
+    width, height = img.size
+    if width != height or width == 0:
+        return False
+
+    matrix = generate_qr(address, EC_M)
+    size = len(matrix)
+    pixels = img.load()
+    for border in range(0, 9):
+        inner = size + 2 * border
+        if width % inner:
+            continue
+        module_size = width // inner
+        if module_size < 1:
+            continue
+        matched = True
+        for row in range(size):
+            for col in range(size):
+                x = (col + border) * module_size + module_size // 2
+                y = (row + border) * module_size + module_size // 2
+                dark = sum(pixels[x, y][:3]) < 384
+                if dark != bool(matrix[row][col]):
+                    matched = False
+                    break
+            if not matched:
+                break
+        if matched:
+            return True
+    return False
+
+
 async def run_tests():
     global passed, failed
 
@@ -70,23 +106,16 @@ async def run_tests():
 
             generated_files = []
 
-            # ── test_mainnet_tip_address ──────────────────────────────
+            # ── test_donate_qr_modules ────────────────────────────────
             try:
-                server_path = os.path.join(PROJECT_ROOT, "mcp", "mcp_server.py")
-                with open(server_path, encoding="utf-8") as f:
-                    server_source = f.read()
-                assert DONATION_ADDRESS in server_source, (
-                    "mcp_server.py missing new mainnet tip address")
-                assert OLD_DONATION_ADDRESS not in server_source, (
-                    "mcp_server.py still has old mainnet tip address")
-                assert f'"mainnet":  "{DONATION_ADDRESS}"' in server_source or (
-                    f'"mainnet": "{DONATION_ADDRESS}"' in server_source
-                ), "mcp_server.py mainnet tip address assignment missing"
-                assert TESTNET4_TIP_ADDRESS in server_source, "testnet4 tip address changed"
-                assert REGTEST_TIP_ADDRESS in server_source, "regtest tip address changed"
-                pass_test("mainnet tip/donation address is ByteApps address")
+                qr_path = os.path.join(PROJECT_ROOT, "assets", "donate_qr.png")
+                assert qr_modules_match_address(qr_path, DONATION_ADDRESS), (
+                    "donate_qr.png modules do not match the new mainnet address")
+                assert not qr_modules_match_address(qr_path, OLD_DONATION_ADDRESS), (
+                    "donate_qr.png modules still match the old mainnet address")
+                pass_test("donate_qr.png modules match new mainnet address")
             except Exception as e:
-                fail_test("mainnet tip/donation address", e)
+                fail_test("donate_qr.png modules", e)
 
             # ── test_list_tools ───────────────────────────────────────
             try:

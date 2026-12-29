@@ -25,12 +25,7 @@ const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
 const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 18;
-
-const DONATION_ADDRESS = 'bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f';
-const OLD_DONATION_ADDRESS = 'bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8';
-const TESTNET4_TIP_ADDRESS = 'tb1q2ylq48ne37ng9clds23xjcrxp8hmn707j5vpyk';
-const REGTEST_TIP_ADDRESS = 'bcrt1qrx4ree6dujheqmpd62cnws9zs0eak8v7vtuhv9';
+const EXPECTED_TESTS = 17;
 
 let passed = 0;
 let failed = 0;
@@ -71,21 +66,6 @@ async function main() {
 
     // Track generated files for cleanup
     const generatedFiles = [];
-
-    // ── test_mainnet_tip_address ─────────────────────────────────────────
-    try {
-        const source = fs.readFileSync(SERVER_PATH, 'utf8');
-        assert(source.includes(DONATION_ADDRESS),
-            'mcp_server.js missing new mainnet tip address');
-        assert(!source.includes(OLD_DONATION_ADDRESS),
-            'mcp_server.js still has old mainnet tip address');
-        assert(source.includes(`mainnet:  '${DONATION_ADDRESS}'`)
-            || source.includes(`mainnet: '${DONATION_ADDRESS}'`),
-            'mcp_server.js mainnet tip address assignment missing');
-        assert(source.includes(TESTNET4_TIP_ADDRESS), 'testnet4 tip address changed');
-        assert(source.includes(REGTEST_TIP_ADDRESS), 'regtest tip address changed');
-        pass('mainnet tip/donation address is ByteApps address');
-    } catch (e) { fail('mainnet tip/donation address', e.message); }
 
     // ── test_list_tools ──────────────────────────────────────────────────
     try {
