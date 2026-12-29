@@ -59,8 +59,14 @@ jobs:
       - name: JavaScript crypto suite (browser)
         run: python3 tests/run_js_crypto_tests.py
 
+      - name: JavaScript CSPRNG binding tests
+        run: node tests/test_csprng_binding.js
+
       - name: Python crypto unit tests
         run: python3 tests/test_bitcoin.py
+
+      - name: Python CSPRNG binding tests
+        run: python3 tests/test_csprng_binding.py
 
       - name: Server security tests
         run: python3 tests/test_server_security.py
