@@ -22,7 +22,10 @@ from mcp.client.stdio import stdio_client, StdioServerParameters
 
 
 # Guards against tests silently not running. Update when adding or removing one.
-EXPECTED_TESTS = 17
+EXPECTED_TESTS = 18
+
+DONATION_ADDRESS = "bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f"
+OLD_DONATION_ADDRESS = "bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8"
 
 passed = 0
 failed = 0
@@ -46,6 +49,44 @@ async def call_tool_json(session, name, args=None):
     return json.loads(result.content[0].text)
 
 
+def qr_modules_match_address(image_path, address):
+    """Compare decoded QR modules to generate_qr(); independent of PNG encoding."""
+    from PIL import Image
+
+    sys.path.insert(0, os.path.join(PROJECT_ROOT, "server"))
+    from qr_generator import EC_M, generate_qr
+
+    img = Image.open(image_path).convert("RGB")
+    width, height = img.size
+    if width != height or width == 0:
+        return False
+
+    matrix = generate_qr(address, EC_M)
+    size = len(matrix)
+    pixels = img.load()
+    for border in range(0, 9):
+        inner = size + 2 * border
+        if width % inner:
+            continue
+        module_size = width // inner
+        if module_size < 1:
+            continue
+        matched = True
+        for row in range(size):
+            for col in range(size):
+                x = (col + border) * module_size + module_size // 2
+                y = (row + border) * module_size + module_size // 2
+                dark = sum(pixels[x, y][:3]) < 384
+                if dark != bool(matrix[row][col]):
+                    matched = False
+                    break
+            if not matched:
+                break
+        if matched:
+            return True
+    return False
+
+
 async def run_tests():
     global passed, failed
 
@@ -64,6 +105,17 @@ async def run_tests():
             await session.initialize()
 
             generated_files = []
+
+            # ── test_donate_qr_modules ────────────────────────────────
+            try:
+                qr_path = os.path.join(PROJECT_ROOT, "assets", "donate_qr.png")
+                assert qr_modules_match_address(qr_path, DONATION_ADDRESS), (
+                    "donate_qr.png modules do not match the new mainnet address")
+                assert not qr_modules_match_address(qr_path, OLD_DONATION_ADDRESS), (
+                    "donate_qr.png modules still match the old mainnet address")
+                pass_test("donate_qr.png modules match new mainnet address")
+            except Exception as e:
+                fail_test("donate_qr.png modules", e)
 
             # ── test_list_tools ───────────────────────────────────────
             try:

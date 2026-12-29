@@ -33,7 +33,8 @@ from bitcoin_crypto import _address_to_scriptpubkey  # noqa: E402
 
 SUBPATH = "bitcoin-gift-paper-wallet"
 PAGES = ["index.html", "sweep.html", "recover.html", "donate.html", "faucet.html"]
-DONATION_ADDRESS = "bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8"
+DONATION_ADDRESS = "bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f"
+OLD_DONATION_ADDRESS = "bc1qrfagrsfrm8erdsmrku3fgq5yc573zyp2q3uje8"
 
 # Private keys 1 and 2, whose SegWit addresses are published test vectors.
 WIF_1 = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"
@@ -243,6 +244,27 @@ def test_every_page_loads_with_csp(site):
                 assert DONATION_ADDRESS in page.content(), "donation address changed"
 
 
+def test_donation_and_tip_destinations_use_byteapps_address(site):
+    """Website, donation page, and both MCP servers share the ByteApps tip address."""
+    sources = {
+        "donate.html": (ROOT / "donate.html").read_text(encoding="utf-8"),
+        "sweep.html": (ROOT / "sweep.html").read_text(encoding="utf-8"),
+        "README.md": (ROOT / "README.md").read_text(encoding="utf-8"),
+        "mcp/mcp_server.js": (ROOT / "mcp" / "mcp_server.js").read_text(encoding="utf-8"),
+        "mcp/mcp_server.py": (ROOT / "mcp" / "mcp_server.py").read_text(encoding="utf-8"),
+    }
+    for name, text in sources.items():
+        assert DONATION_ADDRESS in text, f"{name} missing new mainnet donation address"
+        assert OLD_DONATION_ADDRESS not in text, f"{name} still has old mainnet donation address"
+
+    with site.page() as page:
+        page.goto(f"{site.base}/donate.html")
+        assert page.inner_text("#addressDisplay").strip() == DONATION_ADDRESS
+
+        page.goto(f"{site.base}/sweep.html")
+        assert page.input_value("#tipAddress") == DONATION_ADDRESS
+
+
 def test_new_bill_sweeps_without_sending_key(site):
     for wallet_type in ("segwit", "taproot"):
         site.mempool.clear()
@@ -360,6 +382,7 @@ def test_hostile_txid_is_shown_as_text(site):
 
 TESTS = [
     test_every_page_loads_with_csp,
+    test_donation_and_tip_destinations_use_byteapps_address,
     test_new_bill_sweeps_without_sending_key,
     test_legacy_bill_loads_and_clears_key,
     test_second_bill_in_the_same_tab,
