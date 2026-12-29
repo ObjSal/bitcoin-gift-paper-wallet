@@ -29,6 +29,12 @@ const BILLS_DIR = IN_BUNDLE
     ? path.join(require('os').homedir(), 'bitcoin-gift-wallet', 'generated-bills')
     : path.join(PROJECT_ROOT, 'generated-bills');
 
+// Repo: mcp/manifest.json next to this file. Bundle: manifest.json one level up.
+const MANIFEST_PATH = IN_BUNDLE
+    ? path.join(PROJECT_ROOT, 'manifest.json')
+    : path.join(__dirname, 'manifest.json');
+const PACKAGE_VERSION = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')).version;
+
 if (!fs.existsSync(BILLS_DIR)) fs.mkdirSync(BILLS_DIR, { recursive: true });
 
 // ── Load project JS modules ───────────────────────────────────────────────────
@@ -170,7 +176,7 @@ const BILL_VIEWER_HTML = `<!DOCTYPE html>
     // Step 1: Send ui/initialize (with protocol version) to host via sandbox proxy
     _request("ui/initialize", {
       protocolVersion: "2026-01-26",
-      appInfo: { name: "Bill Viewer", version: "1.0.0" },
+      appInfo: { name: "Bill Viewer", version: "${PACKAGE_VERSION}" },
       appCapabilities: {}
     }).then(function(result) {
       // Step 2: Signal that we are initialized and ready
@@ -348,7 +354,7 @@ function hexToBytes(hex) {
 // ── MCP server ────────────────────────────────────────────────────────────────
 
 const server = new Server(
-    { name: 'bitcoin-gift-wallet', version: '1.0.0' },
+    { name: 'bitcoin-gift-wallet', version: PACKAGE_VERSION },
     { capabilities: { tools: {}, resources: {} } }
 );
 

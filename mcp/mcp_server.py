@@ -16,7 +16,8 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
 # ── Resolve paths ─────────────────────────────────────────────────────────────
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(_HERE)
 SERVER_DIR = os.path.join(PROJECT_ROOT, "server")
 sys.path.insert(0, SERVER_DIR)
 
@@ -28,7 +29,23 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp import types
 
-app = Server("bitcoin-gift-wallet")
+
+def _load_package_version() -> str:
+    """Read version from mcp/manifest.json (repo) or ../manifest.json (bundle)."""
+    candidates = [
+        os.path.join(_HERE, "manifest.json"),
+        os.path.join(PROJECT_ROOT, "manifest.json"),
+    ]
+    for path in candidates:
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)["version"]
+    raise FileNotFoundError(
+        "manifest.json not found next to mcp_server.py or one level up")
+
+
+PACKAGE_VERSION = _load_package_version()
+app = Server("bitcoin-gift-wallet", version=PACKAGE_VERSION)
 
 # ── Output directory for generated bills ──────────────────────────────────────
 BILLS_DIR = os.path.join(PROJECT_ROOT, "generated-bills")
