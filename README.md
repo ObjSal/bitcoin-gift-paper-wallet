@@ -38,7 +38,7 @@ Visit **[byteapps.com/bitcoin-gift-paper-wallet](https://byteapps.com/bitcoin-gi
 
 ### Option 2: Claude Desktop / Claude Code (via MCP)
 
-Download `bitcoin-gift-wallet.mcpb` from the [latest GitHub release](https://github.com/ByteApps/bitcoin-gift-paper-wallet/releases) and double-click to install. Then ask Claude:
+Download the `.mcpb` bundle from the [latest GitHub release](https://github.com/ByteApps/bitcoin-gift-paper-wallet/releases) (named `bitcoin-gift-wallet-v<version>.mcpb`) and double-click to install. Then ask Claude:
 
 - *"Generate a bitcoin paper wallet"*
 - *"Create a taproot wallet with a backup key"*
@@ -212,7 +212,7 @@ Generate paper wallets directly from Claude using [MCP](https://modelcontextprot
 
 ### Option 1: Download the .mcpb bundle (easiest)
 
-Download `bitcoin-gift-wallet.mcpb` from the [latest GitHub release](https://github.com/ByteApps/bitcoin-gift-paper-wallet/releases) and double-click to install in Claude Desktop. No extra software required — Claude Desktop includes its own Node.js runtime.
+Download the `.mcpb` bundle from the [latest GitHub release](https://github.com/ByteApps/bitcoin-gift-paper-wallet/releases) (named `bitcoin-gift-wallet-v<version>.mcpb`) and double-click to install in Claude Desktop. No extra software required — Claude Desktop includes its own Node.js runtime.
 
 > **Note:** The .mcpb bundle includes pre-compiled native binaries for macOS (ARM & Intel), Windows (x64), and Linux (x64 & ARM64). It has been tested on macOS — if you encounter issues on Windows or Linux, please [open an issue](https://github.com/ByteApps/bitcoin-gift-paper-wallet/issues) so we can fix it.
 

@@ -2,7 +2,7 @@
 # Build .mcpb bundle for Claude Desktop distribution.
 # Usage: cd mcp && ./build.sh
 #
-# Output: dist/bitcoin-gift-wallet.mcpb
+# Output: dist/bitcoin-gift-wallet-v<version>.mcpb
 
 set -euo pipefail
 
