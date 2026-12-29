@@ -2,7 +2,7 @@
 
 ## One-Click Install (.mcpb bundle)
 
-Download `bitcoin-gift-wallet.mcpb` from the [latest GitHub release](https://github.com/ByteApps/bitcoin-gift-paper-wallet/releases) and double-click to install in Claude Desktop. No Node.js, npm, or manual configuration required.
+Download the `.mcpb` bundle from the [latest GitHub release](https://github.com/ByteApps/bitcoin-gift-paper-wallet/releases) (named `bitcoin-gift-wallet-v<version>.mcpb`) and double-click to install in Claude Desktop. No Node.js, npm, or manual configuration required.
 
 ---
 
@@ -179,7 +179,7 @@ cd mcp
 ./build.sh
 ```
 
-This creates `mcp/dist/bitcoin-gift-wallet.mcpb` — a self-contained bundle with all JS modules, assets, and Node.js dependencies. Upload to GitHub Releases for distribution.
+This creates `mcp/dist/bitcoin-gift-wallet-v<version>.mcpb` (version from `manifest.json`) — a self-contained bundle with all JS modules, assets, and Node.js dependencies. Upload to GitHub Releases for distribution.
 
 The bundle is built using `@anthropic-ai/mcpb`. In bundle mode, generated bills are saved to `~/bitcoin-gift-wallet/generated-bills/`.
 
