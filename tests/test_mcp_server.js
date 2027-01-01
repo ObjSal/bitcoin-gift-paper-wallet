@@ -278,6 +278,8 @@ async function testBillNames() {
             const listed = async () => (await callToolJSON(client, 'list_generated_wallets')).wallets
                 .find(w => w.metadata_json === metadata);
             const half = png.length >> 1;
+            // The IHDR chunk is bytes 8 to 33: the width is at 16, the bit depth at 24.
+            const withHeader = (at, ...bytes) => { const b = Buffer.from(png); b.set(bytes, at); return b; };
             // The damage, the picture, and whether the list, which looks only at the ends, sees it.
             for (const [damage, bytes, seen] of [
                 ['empty', Buffer.alloc(0), true],
@@ -287,6 +289,10 @@ async function testBillNames() {
                 ['no start', Buffer.concat([Buffer.alloc(8), png.subarray(8)]), true],
                 ['a hole in the middle', Buffer.concat([png.subarray(0, half), Buffer.alloc(4096), png.subarray(half + 4096)]), false],
                 ['only the two ends', Buffer.concat([png.subarray(0, 8), Buffer.alloc(4096), png.subarray(-12)]), false],
+                ['width 0', withHeader(16, 0, 0, 0, 0), false],
+                ['a huge width', withHeader(16, 0x7f, 0xff, 0xff, 0xff), false],
+                ['another bit depth', withHeader(24, 16), false],
+                ['no pixels, each checksum right', Buffer.concat([png.subarray(0, 33), png.subarray(-12)]), false],
             ]) {
                 fs.writeFileSync(r.bill_image, bytes);
                 const entry = await listed();
@@ -295,13 +301,15 @@ async function testBillNames() {
                 for (const [kept, named] of [[json, true], ['', false], [null, false]]) {
                     if (kept === null) fs.unlinkSync(r.metadata_json);
                     else fs.writeFileSync(r.metadata_json, kept);
-                    const { content, structuredContent } = await open();
+                    const { content, structuredContent } = await open().catch(
+                        e => { throw new Error(`${damage}: the server gave no answer (${e.message})`); });
                     const { error } = JSON.parse(content[0].text);
                     assert(error && error.includes(picture) && !structuredContent, `${damage}: not refused`);
                     assert(error.includes(metadata) === named, `${damage}: the error is wrong about the JSON`);
                     assert(!error.includes(r.address) && !error.includes(r.private_key_wif), `${damage}: the error shows the wallet`);
                 }
                 fs.writeFileSync(r.metadata_json, json);
+                assert((await listed()).address === r.address, `${damage}: the server does not answer afterwards`);
                 assert(fs.readFileSync(r.bill_image).equals(bytes), `${damage}: the picture was changed`);
             }
             // The whole bill opens, so the viewer does work, and it got nothing else.
@@ -313,7 +321,7 @@ async function testBillNames() {
             await new Promise(next => setTimeout(next, 300));
             assert(opened() === `${r.bill_image}\n`, `The viewer was started ${opened().split('\n').length - 1} times, not once`);
         }, { PATH: `${viewerDir}${path.delimiter}${process.env.PATH}`, TEST_VIEWER_LOG: log });
-        pass('a damaged picture is never listed as a bill or opened');
+        pass('a damaged picture is never opened, and an empty or cut-off one is not listed');
     } catch (e) { fail('a damaged picture', e.message); }
     fs.rmSync(viewerDir, { recursive: true, force: true });
     removeFixedTimeFiles();

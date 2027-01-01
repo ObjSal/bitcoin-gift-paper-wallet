@@ -297,18 +297,31 @@ function hasBothEnds(billPath) {
     }
 }
 
-// Throws if pixels are missing or wrong. loadImage cannot tell: it draws
-// half a picture without an error, and some damage ends the whole process.
+// The CRC-32 of PNG. Node 18 has none of its own.
+function crc32(bytes) {
+    let crc = -1;
+    for (const byte of bytes) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    return ~crc >>> 0;
+}
+
+// Throws if a part of the PNG fails its checksum or pixel data is missing. To be
+// called before loadImage, which draws half a picture without an error and can
+// end the whole process on a damaged one. Finds damage, not a forged picture.
 function checkPicture(billPath) {
     if (!hasBothEnds(billPath)) throw new Error('empty or cut off');
     const png = fs.readFileSync(billPath);
     const pixels = [];
     for (let at = PNG_START.length; at < png.length;) {
         const length = png.readUInt32BE(at);
-        if (png.toString('latin1', at + 4, at + 8) === 'IDAT') pixels.push(png.subarray(at + 8, at + 8 + length));
+        const chunk = png.subarray(at + 4, at + 8 + length); // type and data
+        if (crc32(chunk) !== png.readUInt32BE(at + 8 + length)) throw new Error('wrong checksum');
+        if (chunk.toString('latin1', 0, 4) === 'IDAT') pixels.push(chunk.subarray(4));
         at += length + 12;
     }
-    zlib.inflateSync(Buffer.concat(pixels)); // compares their checksum
+    zlib.inflateSync(Buffer.concat(pixels), { maxOutputLength: 64 * 1024 * 1024 }); // throws if it ends early
 }
 
 function openFile(filePath) {
