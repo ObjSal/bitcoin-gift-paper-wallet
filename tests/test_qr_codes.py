@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """QR code tests: what is drawn is read back by an independent reader (jsQR).
 
-- every version 1 to 20, at 4 levels, in 2 modes, from js/qr_generator.js and
-  server/qr_generator.py, which must also draw the same code for the same text
+- every version 1 to 20, at 4 levels, in 2 modes, from js/qr_generator.js
 - each of those codes, module by module, against digests of an independent encoder
-- the two codes cropped from finished bills: the Python ones, and the JavaScript
-  one that a click on the real page makes
+- the two codes cropped from finished bills that a click on the real page makes
+- the codes for donations: on the page and in the picture of the README
 
 Every key is made for the run and used for nothing else. Messages never show one.
 """
@@ -31,16 +30,16 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import qr_generator as qr  # noqa: E402
-from bill_generator import ADDRESS_QR_BOX, PRIVKEY_QR_BOX, generate_bill_image  # noqa: E402
-from bitcoin_crypto import (  # noqa: E402
-    generate_segwit_address, generate_taproot_address, private_key_to_wif)
-from qr_reader import read_qr_code, read_qr_codes  # noqa: E402
+from bitcoin_crypto import generate_segwit_address  # noqa: E402
+from qr_reader import ADDRESS_QR_BOX, PRIVKEY_QR_BOX, read_qr_code, read_qr_codes  # noqa: E402
+
+# Guards against tests silently not running. Update when adding or removing one.
+EXPECTED_TESTS = 8
 
 # Made by tests/fixtures/make_qr_digests.py with the "qrcode" package, not needed here.
 DIGESTS = ROOT / "tests" / "fixtures" / "qr_digests.json"
 
-LEVELS = {"L": qr.EC_L, "M": qr.EC_M, "Q": qr.EC_Q, "H": qr.EC_H}
+LEVELS = {"L": 0, "M": 1, "Q": 2, "H": 3}  # EC_L to EC_H of js/qr_generator.js
 
 # Most bytes that fit in versions 1 to 20 (ISO/IEC 18004), not taken from our tables.
 BYTE_CAPACITY = {
@@ -59,7 +58,6 @@ BASE58 = "abcdefghijkmnopqrstuvwxyz123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 LEGACY_ADDRESS = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"  # the genesis block's
 DONATION_ADDRESS = "bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f"
-SWEEP_PAGE = "https://byteapps.com/bitcoin-gift-paper-wallet/sweep.html"
 
 
 def capacity(version, level, mode):
@@ -104,48 +102,17 @@ def js_codes(page, texts):
     return [(m[0], from_data_url(m[1])) if m else (None, None) for m in made]
 
 
-def python_matrix(text, level):
-    try:
-        return qr.generate_qr(text, level)
-    except ValueError:  # too long
-        return None
-
-
-def check_all_sizes(name, sizes, codes):
-    """codes: one (matrix, picture) for each of all_sizes()"""
+def test_js_codes_of_every_size_are_read_back(page, _base):
+    sizes = list(all_sizes())
+    assert len(sizes) == 160
+    codes = js_codes(page, [[text, LEVELS[level]] for _, _, level, text in sizes])
     wrong = [s[0] for s, (m, _) in zip(sizes, codes) if m is None or len(m) != s[1] * 4 + 17]
     blank = Image.new("RGB", (50, 50), "white")
     read = read_qr_codes([picture or blank for _, picture in codes])
     unread = [s[0] for s, text in zip(sizes, read) if text != s[3]]
     assert not wrong and not unread, (
-        f"{name}: {len(wrong)} of the wrong size: {wrong}\n"
-        f"{name}: {len(unread)} of {len(sizes)} not read back: {unread}")
-
-
-# ── Every size ───────────────────────────────────────────────────────────────
-
-def test_python_codes_of_every_size_are_read_back(_page, _base):
-    sizes = list(all_sizes())
-    assert len(sizes) == 160
-    codes = []
-    for _, _, level, text in sizes:
-        matrix = python_matrix(text, LEVELS[level])
-        codes.append((matrix, matrix and qr.qr_to_image(matrix, module_size=4)))
-    check_all_sizes("Python", sizes, codes)
-
-
-def test_js_codes_of_every_size_are_read_back(page, _base):
-    sizes = list(all_sizes())
-    codes = js_codes(page, [[text, LEVELS[level]] for _, _, level, text in sizes])
-    check_all_sizes("JavaScript", sizes, codes)
-
-
-def test_js_and_python_draw_the_same_code(page, _base):
-    sizes = list(all_sizes())
-    codes = js_codes(page, [[text, LEVELS[level]] for _, _, level, text in sizes])
-    different = [s[0] for s, (matrix, _) in zip(sizes, codes)
-                 if matrix is None or matrix != python_matrix(s[3], LEVELS[s[2]])]
-    assert not different, f"{len(different)} of {len(sizes)} differ: {different}"
+        f"{len(wrong)} of the wrong size: {wrong}\n"
+        f"{len(unread)} of {len(sizes)} not read back: {unread}")
 
 
 def format_copies(matrix):
@@ -174,52 +141,36 @@ def test_every_module_is_as_an_independent_encoder_draws_it(page, _base):
     expected = json.loads(DIGESTS.read_text(encoding="utf-8"))["codes"]
     sizes = list(all_sizes())
     assert list(expected) == [s[0] for s in sizes], "the fixture is for other codes"
-    js = js_codes(page, [[text, LEVELS[level]] for _, _, level, text in sizes])
+    codes = js_codes(page, [[text, LEVELS[level]] for _, _, level, text in sizes])
     problems = []
-    for (name, _, level, text), (js_matrix, _) in zip(sizes, js):
-        for language, m in (("Python", python_matrix(text, LEVELS[level])), ("JavaScript", js_matrix)):
-            try:
-                assert m is not None, "no code"
-                n = len(m)
-                assert m[n - 8][8] is True, "the dark module is light"
-                first, second = format_copies(m)
-                assert first == second, "the two copies of the format differ"
-                assert mask_of(m) == expected[name]["mask"], "another mask"
-                # Level and mask, their BCH(15,5) check bits, and the fixed XOR pattern.
-                data = {"L": 1, "M": 0, "Q": 3, "H": 2}[level] << 3 | mask_of(m)
-                rest = data << 10
-                for i in range(4, -1, -1):
-                    rest ^= (0b10100110111 << i) if rest >> (i + 10) & 1 else 0
-                word = (data << 10 | rest) ^ 0b101010000010010
-                assert first == [bool(word >> i & 1) for i in range(14, -1, -1)], "wrong format"
-                assert digest(m) == expected[name]["sha256"], "another matrix"
-            except AssertionError as error:
-                problems.append(f"{language} {name}: {error}")
-    assert not problems, f"{len(problems)} of {2 * len(sizes)}:\n" + "\n".join(problems[:12])
-
-
-def test_block_and_alignment_tables(_page, _base):
-    for version in range(1, 21):
-        for level, number in LEVELS.items():
-            total, ec, blocks1, data1, blocks2, data2 = qr.CAPACITY_TABLE[version][number]
-            assert blocks1 * (data1 + ec) + blocks2 * (data2 + (ec if blocks2 else 0)) == total, \
-                f"{version}-{level}: the blocks do not add up"
-        # Alignment marks end 7 modules from the edge, at equal even distances.
-        size, count = version * 4 + 17, version // 7 + 2
-        step = -(-(version * 4 + 4) // (count * 2 - 2)) * 2
-        marks = [] if version == 1 else [6] + [size - 7 - step * i for i in range(count - 1)][::-1]
-        assert qr.ALIGNMENT_POSITIONS[version] == marks, f"version {version}: alignment marks"
+    for (name, _, level, _), (m, _) in zip(sizes, codes):
+        try:
+            assert m is not None, "no code"
+            n = len(m)
+            assert m[n - 8][8] is True, "the dark module is light"
+            first, second = format_copies(m)
+            assert first == second, "the two copies of the format differ"
+            assert mask_of(m) == expected[name]["mask"], "another mask"
+            # Level and mask, their BCH(15,5) check bits, and the fixed XOR pattern.
+            data = {"L": 1, "M": 0, "Q": 3, "H": 2}[level] << 3 | mask_of(m)
+            rest = data << 10
+            for i in range(4, -1, -1):
+                rest ^= (0b10100110111 << i) if rest >> (i + 10) & 1 else 0
+            word = (data << 10 | rest) ^ 0b101010000010010
+            assert first == [bool(word >> i & 1) for i in range(14, -1, -1)], "wrong format"
+            assert digest(m) == expected[name]["sha256"], "another matrix"
+        except AssertionError as error:
+            problems.append(f"{name}: {error}")
+    assert not problems, f"{len(problems)} of {len(sizes)}:\n" + "\n".join(problems[:12])
 
 
 def test_the_text_is_never_changed(page, _base):
     texts = [generate_segwit_address("mainnet")["private_key_wif"],
              generate_segwit_address("regtest")["private_key_wif"],
              LEGACY_ADDRESS, "hello", "Hello World", "HELLO WORLD", "bitcoin:" + DONATION_ADDRESS]
-    js = [picture for _, picture in js_codes(page, [[t, qr.EC_M] for t in texts])]
-    python = [qr.generate_qr_image(t) for t in texts]
-    for name, pictures in (("JavaScript", js), ("Python", python)):
-        changed = [i for i, t in enumerate(texts) if read_qr_code(pictures[i]) != t]
-        assert not changed, f"{name}: texts number {changed} came back changed"
+    codes = js_codes(page, [[t, LEVELS["M"]] for t in texts])
+    changed = [i for i, t in enumerate(texts) if read_qr_code(codes[i][1]) != t]
+    assert not changed, f"texts number {changed} came back changed"
 
 
 def test_text_that_is_not_ascii(page, _base):
@@ -229,23 +180,16 @@ def test_text_that_is_not_ascii(page, _base):
              ("version 1, full", "é" * 7, 1), ("one byte more", "é" * 7 + "a", 2),
              ("version 9, full", "é" * 90, 9), ("version 10, longer length field", "é" * 91, 10),
              ("version 20, full", "é" * 333, 20)]
-    js = js_codes(page, [[text, qr.EC_M] for _, text, _ in texts])
+    codes = js_codes(page, [[text, LEVELS["M"]] for _, text, _ in texts])
     problems = []
-    for (name, text, version), (js_matrix, js_picture) in zip(texts, js):
-        matrix = python_matrix(text, qr.EC_M)
-        picture = matrix and qr.qr_to_image(matrix, module_size=4)
-        for language, m, drawn in (("JavaScript", js_matrix, js_picture), ("Python", matrix, picture)):
-            if m is None or len(m) != version * 4 + 17:
-                problems.append(f"{language}, {name}: not version {version}")
-            if drawn is None or read_qr_code(drawn) != text:
-                problems.append(f"{language}, {name}: not read back")
-        if js_matrix != matrix:
-            problems.append(f"{name}: JavaScript and Python differ")
+    for (name, text, version), (matrix, picture) in zip(texts, codes):
+        if matrix is None or len(matrix) != version * 4 + 17:
+            problems.append(f"{name}: not version {version}")
+        if picture is None or read_qr_code(picture) != text:
+            problems.append(f"{name}: not read back")
     too_long = "é" * 334  # 668 bytes, 666 fit
-    if js_codes(page, [[too_long, qr.EC_M]])[0][0] is not None:
-        problems.append("JavaScript: a text that is too long was drawn")
-    if python_matrix(too_long, qr.EC_M) is not None:
-        problems.append("Python: a text that is too long was drawn")
+    if js_codes(page, [[too_long, LEVELS["M"]]])[0][0] is not None:
+        problems.append("a text that is too long was drawn")
     assert not problems, "\n".join(problems)
 
 
@@ -263,33 +207,6 @@ def bill_problems(bill, address_text, private_text):
             capitals = " (the same in capitals)" if text == expected.upper() else ""
             problems.append(f"{name} code: another text{capitals}")
     return problems
-
-
-def python_wallet(kind, network):
-    """(address, WIF on the bill, address type, tweaked), as server.py does it."""
-    if kind == "segwit":
-        wallet = generate_segwit_address(network)
-    else:
-        wallet = generate_taproot_address(network, backup_key=kind == "tweaked")
-    wif = wallet["private_key_wif"]
-    if kind == "tweaked":
-        wif = private_key_to_wif(bytes.fromhex(wallet["tweaked_private_key_hex"]), network=network)
-    return wallet["address"], wif, "segwit" if kind == "segwit" else "taproot", kind == "tweaked"
-
-
-def test_python_bills_give_back_key_and_address(_page, _base):
-    problems = []
-    for network in ("mainnet", "testnet4", "regtest"):
-        for kind in ("segwit", "taproot", "tweaked"):
-            address, wif, address_type, tweaked = python_wallet(kind, network)
-            url = SWEEP_PAGE + "#" + urlencode({
-                "wif": wif, "network": network,
-                "type": "taproot_tweaked" if tweaked else address_type})
-            for sweep_url in (None, url):
-                bill = generate_bill_image(address, wif, address_type, tweaked, sweep_url)
-                problems += [f"{network} {kind}, {'URL' if sweep_url else 'bare key'}: {p}"
-                             for p in bill_problems(bill, address.upper(), sweep_url or wif)]
-    assert not problems, "\n".join(problems)
 
 
 def test_js_bills_give_back_url_and_address(page, base):
@@ -323,16 +240,13 @@ def test_js_bills_give_back_url_and_address(page, base):
 
 def test_an_address_where_case_matters_stays_as_it_is(page, _base):
     wif = generate_segwit_address()["private_key_wif"]
-    bills = {"Python": generate_bill_image(LEGACY_ADDRESS, wif)}
-    bills["JavaScript"] = from_data_url(page.evaluate("""async ([address, wif]) => {
+    bill = from_data_url(page.evaluate("""async ([address, wif]) => {
         const template = new Image();
         template.src = 'assets/bill_template.png';
         await template.decode();
         return BillGenerator.generateBillDataURL(template, address, wif, 'segwit', false, 'mainnet');
     }""", [LEGACY_ADDRESS, wif]))
-    wrong = [name for name, bill in bills.items()
-             if read_qr_code(bill.crop(ADDRESS_QR_BOX)) != LEGACY_ADDRESS]
-    assert not wrong, f"address code changed: {wrong}"
+    assert read_qr_code(bill.crop(ADDRESS_QR_BOX)) == LEGACY_ADDRESS, "address code changed"
 
 
 def test_donate_page_code(page, base):
@@ -340,6 +254,12 @@ def test_donate_page_code(page, base):
     picture = from_data_url(page.get_attribute("#qrCode img", "src"))
     assert read_qr_code(picture) == f"BITCOIN:{DONATION_ADDRESS.upper()}"
     assert page.get_attribute("#qrCode a", "href") == f"bitcoin:{DONATION_ADDRESS}"
+
+
+def test_donation_picture(_page, _base):
+    """assets/donate_qr.png, which the README shows. In capitals: the same bech32 address."""
+    picture = Image.open(ROOT / "assets" / "donate_qr.png").convert("RGB")
+    assert read_qr_code(picture) == DONATION_ADDRESS.upper()
 
 
 TESTS = [value for name, value in list(globals().items()) if name.startswith("test_")]
@@ -385,7 +305,9 @@ def main():
         browser.close()
     server.shutdown()
     print(f"\n{len(TESTS) - failed}/{len(TESTS)} passed, {failed} failed")
-    return 1 if failed else 0
+    if len(TESTS) != EXPECTED_TESTS:
+        print(f"ERROR: expected {EXPECTED_TESTS} tests, got {len(TESTS)}")
+    return 1 if failed or len(TESTS) != EXPECTED_TESTS else 0
 
 
 if __name__ == "__main__":

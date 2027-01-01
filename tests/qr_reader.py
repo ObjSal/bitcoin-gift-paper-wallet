@@ -13,6 +13,10 @@ import subprocess
 
 from PIL import Image
 
+# The white boxes for the two codes on a bill, as in js/bill_generator.js.
+ADDRESS_QR_BOX = (35, 469, 319, 752)
+PRIVKEY_QR_BOX = (1525, 40, 1808, 324)
+
 JSQR = pathlib.Path(__file__).resolve().parent / "vendor" / "jsQR.js"
 
 _NODE = """
