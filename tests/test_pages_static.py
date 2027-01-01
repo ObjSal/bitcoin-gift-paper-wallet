@@ -362,7 +362,7 @@ def test_recover_with_backup_key(site):
     with site.page() as page:
         backup_wif = recover(site, page)
         assert_explorer_link(page)
-    assert_broadcast(site, [(UTXO_SATS - 161 * FEE_RATE, script(ADDRESS_1))])
+    assert_broadcast(site, [(UTXO_SATS - 117 * FEE_RATE, script(ADDRESS_1))])
     site.assert_never_sent(backup_wif)
 
 
@@ -725,6 +725,44 @@ def test_fee_counts_the_real_output(site):
             page.click("#btnSweep")
             page.wait_for_selector("#cardResult:not(.hidden)")
         assert_broadcast(site, [(UTXO_SATS - vsize * 10, script(P2WSH))])
+
+
+def test_taproot_recovery_fee_is_the_real_size(site):
+    """One, two and five coins, to every kind of address: shown while it is typed, and paid."""
+    # 4 x 10 bytes, 2 bytes, and per coin 4 x 41 bytes with a witness of 135; then the output
+    sizes = {1: (117, 129), 2: (191, 203), 5: (416, 428)}
+    with site.page() as page:
+        page.goto(f"{site.base}/recover.html")
+        bill = page.evaluate("() => BitcoinCrypto.generateTaprootAddress('mainnet', true)")
+        site.funded.add(bill["address"])
+        for coins, (short, long) in sizes.items():
+            for rate in (1, 7):
+                site.coins = coins
+                site.mempool.clear()
+                page.goto(f"{site.base}/recover.html")
+                page.fill("#backupWifInput", bill["backup_private_key_wif"])
+                page.fill("#internalPubkeyInput", bill["internal_pubkey_hex"])
+                derive_and_check_balance(page, bill["address"])
+                assert "(~75 vB/input vs ~58 vB/input)" in page.inner_text("#scriptPathHint")
+                page.fill("#feeRate", str(rate))
+                for address, vsize in (("", long), (ADDRESS_2, short), (P2WSH, long), (P2TR, long), (ADDRESS_1, short)):
+                    page.fill("#destAddress", address)
+                    said = page.inner_text("#feeEstimate"), page.inner_text("#feeAmount")
+                    assert said == (f"= {vsize * rate:,} sats ({vsize} vB)", f"{vsize * rate:,} sats"), \
+                        f"{coins} coins to {address[:4]}: {said}"
+                page.click("#btnRecover")
+                page.wait_for_selector("#cardResult:not(.hidden)")
+                raw, = site.broadcasts()
+                inputs, outputs = parse_tx(raw)
+                paid = coins * UTXO_SATS - outputs[0][0]
+                assert len(inputs) == coins and outputs[0][1] == script(ADDRESS_1)
+                witness = sum(1 + sum(1 + len(i) // 2 for i in items) for items in witnesses(raw))
+                assert witness == 135 * coins, "the witness has another size"
+                real = (4 * len(raw) // 2 - 3 * (2 + witness) + 3) // 4
+                assert paid == real * rate, f"{coins} coins: paid {paid}, the real size gives {real * rate}"
+        clean = bill["backup_private_key_wif"] not in page.inner_text("body")
+        assert clean, "the page shows the key"
+        site.assert_never_sent(bill["backup_private_key_wif"])
 
 
 def test_links_of_older_bills_are_unchanged(site):
@@ -1441,6 +1479,7 @@ TESTS = [
     test_recover_page_refuses_other_files,
     test_p2wsh_addresses,
     test_fee_counts_the_real_output,
+    test_taproot_recovery_fee_is_the_real_size,
     test_links_of_older_bills_are_unchanged,
     test_unknown_type_in_a_link_is_refused,
     test_backup_key_bill_sweeps_from_its_link,

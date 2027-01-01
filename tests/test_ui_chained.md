@@ -149,7 +149,7 @@ Faucet → Sweep → Recovery, across 3 Taproot+backup addresses.
 |------|------|----|--------|-----|
 | Faucet | coinbase | Address 1 | 1.0 BTC (100,000,000 sats) | — |
 | Sweep | Address 1 | Address 2 | ~99,998,880 sats | ~1,120 sats (at 10 sat/vB) |
-| Recover | Address 2 | Address 3 | ~99,997,270 sats | ~1,610 sats (at 10 sat/vB) |
+| Recover | Address 2 | Address 3 | ~99,997,590 sats | ~1,290 sats (at 10 sat/vB) |
 
 All transactions confirmed on-chain. Fee depends on the default fee rate (10 sat/vB).
-Sweep uses key-path (112 vB), recovery uses script-path (161 vB).
+Sweep uses key-path (112 vB), recovery uses script-path (129 vB).

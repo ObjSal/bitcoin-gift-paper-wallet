@@ -51,7 +51,7 @@
                 sighashSegwitV0Full, sighashTaprootKeypath, sighashTaprootScriptPath,
                 buildP2wpkhScriptcode, _addressToScriptpubkey,
                 buildSignedSegwitSweepTx, buildSignedTaprootSweepTx,
-                buildSignedTaprootScriptpathSweepTx,
+                buildSignedTaprootScriptpathSweepTx, taprootRecoveryVsize, generateSegwitBackupAddress,
                 _compactSize, _serializeWitnessItem,
         } = BitcoinCrypto;
 
@@ -764,6 +764,27 @@
             );
             assert(rawHex.length > 0 && /^[0-9a-f]+$/.test(rawHex), 'Script path tx produces valid hex');
             assert(rawHex.startsWith('020000000001'), 'Script path tx starts with v2 segwit marker');
+
+            // The size for the fee is the real one.
+            const destinations = [dest, generateTaprootAddress('mainnet'), generateSegwitBackupAddress('mainnet')];
+            const wrong = [];
+            for (const count of [1, 2, 5]) {
+                const coins = Array.from({ length: count }, (_, n) => ({ txid: fakeTxid, vout: n, value_sat: 1000 }));
+                for (const { address } of destinations) {
+                    for (const tip of [[], [{ address: dest.address, value: 100 }]]) {
+                        const size = buildSignedTaprootScriptpathSweepTx(
+                            backupKey, backupPubX, internalPubX, wallet.output_parity,
+                            coins, inputSpk, address, 500, tip).length / 2;
+                        const vsize = Math.ceil((4 * size - 3 * (2 + 135 * count)) / 4);
+                        const counted = taprootRecoveryVsize(count, [address, ...tip.map(t => t.address)]);
+                        if (counted !== vsize) wrong.push(`${count} coins: ${counted}, real ${vsize}`);
+                    }
+                }
+                if (taprootRecoveryVsize(count, [null]) !== taprootRecoveryVsize(count, [destinations[1].address])) {
+                    wrong.push(`${count} coins: no address is not counted as the longest`);
+                }
+            }
+            assert(wrong.length === 0, 'Recovery: the counted size is the real one', wrong.join('; '));
         }
 
         // Multi-input SegWit sweep

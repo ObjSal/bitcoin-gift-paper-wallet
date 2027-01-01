@@ -13,6 +13,7 @@ Tests the full browser UI flow across 4 pages:
   7. Take the coins of a SegWit bill back with nothing but its downloaded backup
   8. A SegWit bill with a separate backup key: swept from its link and with the key typed,
      and taken back with nothing but its backup file, one and several coins each
+  9. The fee rate of taking back a Taproot bill: one and several coins, to each kind of address
 
 Requires:
   - Bitcoin Core (bitcoind + bitcoin-cli) installed and in PATH
@@ -24,6 +25,7 @@ Usage:
 """
 
 import json
+import math
 import os
 import signal
 import shutil
@@ -49,7 +51,8 @@ STEP_TIMEOUT = 15_000       # ms — for card transitions
 
 sys.path.insert(0, os.path.join(_PROJECT_ROOT, "server"))
 from bitcoin_crypto import (  # noqa: E402
-    derive_segwit_backup_address, generate_segwit_address, private_key_to_public_key)
+    derive_segwit_backup_address, generate_segwit_address, generate_taproot_address,
+    private_key_to_public_key)
 
 
 # ============================================================
@@ -423,7 +426,7 @@ VSIZE = {
     "segwit": lambda n, out: 11 + n * 69 + out,
     "taproot": lambda n, out: 11 + n * 58 + out,
     "taproot_tweaked": lambda n, out: 11 + n * 58 + out,
-    "recovery": lambda n, out: 11 + n * 107 + 43,
+    "recovery": lambda n, out: math.ceil(10.5 + n * 74.75 + out),
 }
 
 
@@ -594,6 +597,42 @@ def spend_after_both_were_empty(page, base_url):
     assert coins_at(base_url, destination) == [(result["txid"], result["amount_sat"])], "another amount"
     assert coins_at(base_url, bill["address"]) == [], "coins are left"
     print(f"  first address after both were empty: {result['amount_sat']:,} sats")
+
+
+def check_taproot_recovery_fee(page, base_url):
+    """At 1 sat/vB, the lowest rate the node relays, a fee that is too low is refused."""
+    destinations = {
+        "witness_v0_keyhash": lambda: new_destination()[0],
+        "witness_v1_taproot": lambda: generate_taproot_address("regtest")["address"],
+        "witness_v0_scripthash": lambda: new_destination(p2wsh=True)[0]}
+    wrong = []
+    for kind, make_destination in destinations.items():
+        for count, rate in ((n, r) for n in (1, 2, 5) for r in (1, 7)):
+            bill = generate_taproot_address("regtest", backup_key=True)
+            for _ in range(count):
+                api(base_url, "/api/faucet", {"address": bill["address"], "amount": COIN / 1e8})
+            page.goto(f"{base_url}/recover.html")
+            page.wait_for_load_state("networkidle")
+            page.fill("#backupWifInput", bill["backup_private_key_wif"])
+            page.fill("#internalPubkeyInput", bill["internal_pubkey_hex"])
+            page.select_option("#networkSelect", "regtest")
+            page.click("#btnDerive")
+            page.click("#btnCheckBalance")
+            page.wait_for_selector("#cardStep3:not(.hidden)", timeout=STEP_TIMEOUT)
+            page.fill("#destAddress", make_destination())
+            page.fill("#feeRate", str(rate))
+            shown = page.inner_text("#feeAmount")
+            page.click("#btnRecover")
+            page.wait_for_selector("#cardResult:not(.hidden)", timeout=ACTION_TIMEOUT)
+            result = extract_result_data(page)
+            tx = json.loads(node("getrawtransaction", result["txid"], "1", node("getbestblockhash")))
+            assert len(tx["vin"]) == count and tx["vout"][0]["scriptPubKey"]["type"] == kind
+            fee = COIN * count - round(tx["vout"][0]["value"] * 1e8)
+            assert shown == f"{fee:,} sats" and result["fee_sat"] == fee, f"shown {shown}, paid {fee}"
+            if fee != tx["vsize"] * rate:
+                wrong.append(f"{kind}, {count} coins: {fee / tx['vsize']:.2f} instead of {rate} sat/vB")
+    assert not wrong, "; ".join(wrong)
+    print("  18 recoveries paid exactly the chosen rate")
 
 
 # ============================================================
@@ -794,6 +833,10 @@ def main():
             for count in (1, 3):
                 spend_backup_key_bill(page, base_url, how, count)
         spend_after_both_were_empty(page, base_url)
+
+        # ---- Step 15: The fee rate of a Taproot recovery ----
+        print("\n--- Step 15: Fee rate of taking back a Taproot bill ---")
+        check_taproot_recovery_fee(page, base_url)
 
         # Check for unexpected dialogs
         assert not dialogs, f"Unexpected dialogs: {dialogs}"
