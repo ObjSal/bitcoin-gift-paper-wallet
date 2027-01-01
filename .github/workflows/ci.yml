@@ -146,6 +146,9 @@ jobs:
       - name: Playwright UI tests (regtest)
         run: python3 tests/test_ui_playwright.py
 
+      - name: Rescue of bills with a broken private key code (regtest)
+        run: python3 tests/test_broken_bill_rescue.py
+
       - name: MCP end-to-end tests (regtest)
         run: node tests/test_mcp_e2e.js
 

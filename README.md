@@ -175,6 +175,9 @@ python3 tests/test_e2e_api.py
 pip install playwright && playwright install chromium
 python3 tests/test_ui_playwright.py
 
+# Rescue steps of docs/broken_private_key_qr.md (requires Bitcoin Core, Node, Pillow, Playwright)
+python3 tests/test_broken_bill_rescue.py
+
 # Testnet4 browser UI test (manual; requires pre-funded testnet4 address — not in CI)
 python3 tests/test_ui_playwright_testnet4.py --wif "cXXX..." --address "tb1q..."
 
@@ -380,6 +383,7 @@ tests/
     test_regtest_spending.py        # On-chain spending tests
     test_e2e_api.py                 # End-to-end API tests
     test_ui_playwright.py           # Playwright browser UI test (regtest)
+    test_broken_bill_rescue.py      # Rescue steps of docs/broken_private_key_qr.md (regtest)
     test_ui_playwright_testnet4.py  # Testnet4 Playwright test (manual / not in CI)
     test_mcp_server.js              # Node.js MCP server tests
     test_mcp_server.py              # Python MCP server tests
