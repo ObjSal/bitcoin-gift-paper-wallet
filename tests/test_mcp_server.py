@@ -23,9 +23,18 @@ from PIL import Image
 
 from qr_reader import read_qr_code
 
+sys.path.insert(0, os.path.join(PROJECT_ROOT, "server"))
+from bill_generator import ADDRESS_QR_BOX, PRIVKEY_QR_BOX
+from bitcoin_crypto import (
+    derive_segwit_address_from_privkey,
+    derive_taproot_address_from_tweaked_privkey,
+    taproot_tweak_seckey,
+    wif_to_private_key,
+)
+
 
 # Guards against tests silently not running. Update when adding or removing one.
-EXPECTED_TESTS = 19
+EXPECTED_TESTS = 20
 
 DONATION_ADDRESS = "bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f"
 
@@ -46,6 +55,19 @@ def fail_test(name, err):
     global failed
     failed += 1
     print(f"  FAIL: {name} — {err}")
+
+
+def address_opened_by(wif, kind):
+    """The mainnet address that sweep.html shows for this key and type, or None if it is no key."""
+    try:
+        key = wif_to_private_key(wif)["private_key"]
+    except (TypeError, ValueError):
+        return None
+    if kind == "segwit":
+        return derive_segwit_address_from_privkey(key)["address"]
+    if kind == "taproot":
+        key = taproot_tweak_seckey(key, None)
+    return derive_taproot_address_from_tweaked_privkey(key)["address"]
 
 
 async def call_tool_json(session, name, args=None):
@@ -333,6 +355,36 @@ async def run_tests():
                 pass_test("open_wallet_app (all 3 pages)")
             except Exception as e:
                 fail_test("open_wallet_app", e)
+
+            # ── test_bill_key_opens_bill_address ──────────────────────
+            try:
+                for kind, tool, args in (
+                    ("segwit", "generate_segwit_wallet", {}),
+                    ("taproot", "generate_taproot_wallet", {"backup_key": False}),
+                    ("taproot_tweaked", "generate_taproot_wallet", {"backup_key": True}),
+                ):
+                    r = await call_tool_json(session, tool, {
+                        "network": "mainnet", "open_preview": False, **args,
+                    })
+                    generated_files.extend([r["bill_image"], r["metadata_json"]])
+                    with Image.open(r["bill_image"]) as bill:
+                        address = read_qr_code(bill.crop(ADDRESS_QR_BOX))
+                        key = read_qr_code(bill.crop(PRIVKEY_QR_BOX))
+                    with open(r["metadata_json"]) as f:
+                        meta = json.load(f)
+                    # A message never shows the key. This server puts the bare key into the code.
+                    assert address is not None, f"{kind}: the address code is not readable"
+                    assert key is not None, f"{kind}: the private key code is not readable"
+                    opened = address_opened_by(key, kind)
+                    assert opened is not None, f"{kind}: the private key code holds no valid key"
+                    assert opened.upper() == address, f"{kind}: the key opens another address"
+                    for name, data in (("result", r), ("metadata", meta)):
+                        assert data["address"].upper() == address, f"{kind}: another address in the {name}"
+                        same = data["private_key_wif"] == key
+                        assert same, f"{kind}: another key in the {name}"
+                pass_test("the key in the bill's QR code opens the bill's address (3 types)")
+            except Exception as e:
+                fail_test("bill key and address", e)
 
             # ── test_address_uniqueness ───────────────────────────────
             try:

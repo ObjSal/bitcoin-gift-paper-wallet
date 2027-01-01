@@ -23,12 +23,13 @@ const { StdioClientTransport } = require(path.join(SDK_ROOT, 'client', 'stdio.js
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const { createCanvas, loadImage } = require(
     path.join(PROJECT_ROOT, 'mcp', 'node_modules', '@napi-rs', 'canvas'));
+const BitcoinCrypto = require(path.join(PROJECT_ROOT, 'js', 'bitcoin_crypto.js'));
 const jsQR = require(path.join(__dirname, 'vendor', 'jsQR.js'));
 const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
 const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 20;
+const EXPECTED_TESTS = 21;
 
 const MANIFEST_PATH = path.join(PROJECT_ROOT, 'mcp', 'manifest.json');
 const MANIFEST_VERSION = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')).version;
@@ -68,6 +69,17 @@ async function readBillCode(file, x, y, w, h) {
         if (found) return found.data;
     }
     return null;
+}
+
+// The mainnet address that sweep.html shows for this key and type, or null if it is no key.
+function addressOpenedBy(wif, type) {
+    let key;
+    try {
+        key = BitcoinCrypto.wifToPrivateKey(wif).privateKey;
+    } catch (_) { return null; }
+    if (type === 'segwit') return BitcoinCrypto.deriveSegwitAddressFromPrivkey(key, 'mainnet').address;
+    if (type === 'taproot') key = BitcoinCrypto.taprootTweakSeckey(key, null);
+    return BitcoinCrypto.deriveTaprootAddressFromTweakedPrivkey(key, 'mainnet').address;
 }
 
 async function main() {
@@ -359,6 +371,36 @@ async function main() {
         }
         pass('bill QR codes read back (3 types)');
     } catch (e) { fail('bill QR codes', e.message); }
+
+    // ── test_bill_key_opens_bill_address ─────────────────────────────────
+    try {
+        for (const [type, tool, args] of [['segwit', 'generate_segwit_wallet', {}],
+            ['taproot', 'generate_taproot_wallet', { backup_key: false }],
+            ['taproot_tweaked', 'generate_taproot_wallet', { backup_key: true }]]) {
+            const r = await callToolJSON(client, tool, { network: 'mainnet', open_preview: false, ...args });
+            generatedFiles.push(r.bill_image, r.metadata_json);
+            const address = await readBillCode(r.bill_image, 35, 469, 284, 283);
+            const link = await readBillCode(r.bill_image, 1525, 40, 283, 284);
+            const meta = JSON.parse(fs.readFileSync(r.metadata_json, 'utf8'));
+            // A message never shows the key. This server puts a link into the code.
+            assert(address, `${type}: the address code is not readable`);
+            assert(link, `${type}: the private key code is not readable`);
+            const [page, fragment] = link.split('#');
+            const inLink = new URLSearchParams(fragment);
+            const key = inLink.get('wif');
+            assert(page.endsWith('/sweep.html'), `${type}: the link opens another page`);
+            assert(inLink.get('network') === 'mainnet', `${type}: the link has another network`);
+            assert(inLink.get('type') === type, `${type}: the link has another type`);
+            const opened = addressOpenedBy(key, type);
+            assert(opened, `${type}: the private key code holds no valid key`);
+            assert(opened.toUpperCase() === address, `${type}: the key opens another address`);
+            for (const [name, data] of [['result', r], ['metadata', meta]]) {
+                assert(data.address.toUpperCase() === address, `${type}: another address in the ${name}`);
+                assert(data.private_key_wif === key, `${type}: another key in the ${name}`);
+            }
+        }
+        pass('the key in the bill\'s QR code opens the bill\'s address (3 types)');
+    } catch (e) { fail('bill key and address', e.message); }
 
     // ── test_address_uniqueness ──────────────────────────────────────────
     try {
