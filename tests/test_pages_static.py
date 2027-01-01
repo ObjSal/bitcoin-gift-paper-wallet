@@ -341,7 +341,7 @@ def test_empty_bill_reports_zero_balance(site):
         page.click("#btnDerive")
         page.click("#btnCheckBalance")
         page.wait_for_selector("#errorBox:not(.hidden)")
-        assert "No UTXOs found" in page.inner_text("#errorBox")
+        assert "No coins found" in page.inner_text("#errorBox")
     assert not site.broadcasts()
 
 
@@ -515,8 +515,9 @@ def test_recover_page_refuses_other_files(site):
     """A file without the backup key changes nothing; a Taproot backup still fills the fields."""
     segwit = ("This is the backup of a SegWit bill. Open the file in a text editor, copy the key "
               'after "bill_private_key_wif", and paste it on the sweep page.')
-    other = ("This is not a backup recovery file. Choose the file whose name starts with "
-             '"backup_recovery_", or type the two values below.')
+    other = ('This is not a backup file that this page can read. Choose the file whose name starts with '
+             '"backup_recovery_" (Taproot) or "segwit_backup_key_" (SegWit with a backup key). '
+             'For a Taproot bill you can also type the two values below.')
     with site.page() as page, tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
         generate(page, site.base, "segwit", network="testnet4")
@@ -576,11 +577,11 @@ def test_recover_page_refuses_other_files(site):
 def test_recover_page_sends_segwit_bills_to_the_sweep_page(site):
     with site.page() as page:
         page.goto(f"{site.base}/recover.html")
-        line = page.locator(".info-box", has_text="For a SegWit bill")
+        line = page.locator(".info-box", has_text="backup file")
         assert line.count() == 1 and line.inner_text().strip().startswith("For the gift giver only.")
-        assert line.inner_text().strip().endswith(
-            'For a SegWit bill (address starts with bc1q) whose backup file is named '
-            '"bill_private_key_...", open the file, copy the key, and paste it on the sweep page.')
+        assert line.locator("li").all_inner_texts() == [
+            '"backup_recovery_\u2026" or "segwit_backup_key_\u2026": import it below.',
+            '"bill_private_key_\u2026": open it, copy the key, and paste it on the sweep page.']
         assert line.bounding_box()["y"] < page.locator("#cardStep1").bounding_box()["y"]
         line.locator("a").click()
         page.wait_for_url(f"{site.base}/sweep.html")
@@ -855,16 +856,9 @@ def test_typed_key_offers_the_other_address(site):
         finish(page, "#btnSweep")
         assert_backup_key_spend(site, page, bill, "bill", ADDRESS_1, UTXO_SATS * 99 // 10_000)
 
-        # The next key starts at its normal address again. Nothing at both: the page says so.
+        # The next key starts at its normal address again.
         page.click("text=Sweep Another")
         assert page.is_checked('input[value="segwit"]')
-        site.funded.clear()
-        look("segwit")
-        page.click("#btnOtherAddress")
-        page.wait_for_function("a => document.getElementById('derivedAddress').textContent === a",
-                               arg=bill["address"])
-        page.wait_for_selector("#errorBox:not(.hidden)")
-        assert "No UTXOs found" in page.inner_text("#errorBox") and not offer.is_visible()
 
         # A link says which kind it is, so there is nothing to offer.
         page.goto(bill_link(site, bill, kind="segwit"))
@@ -874,6 +868,196 @@ def test_typed_key_offers_the_other_address(site):
         page.wait_for_selector("#errorBox:not(.hidden)")
         assert not offer.is_visible(), "offered for a link"
         assert_no_key_left(site, page, bill)
+
+
+BOTH_EMPTY = ("No coins at this address, and none at the second address of this key. Check that the network "
+              'is right. If the coins were only just sent, wait a minute, then check again.')
+
+
+def test_second_address_without_coins_changes_nothing(site):
+    """Nothing there, or no answer: the page stays at the first address, as if it had not asked."""
+    with site.page() as page:
+        bill, _file, _name = backup_key_bill(page, site.base)
+        first = page.evaluate("""hex => BitcoinCrypto.deriveSegwitAddressFromPrivkey(
+            BitcoinCrypto.hexToBytes(hex), 'mainnet').address""", bill["private_key_hex"])
+        offer, error = page.locator("#otherAddressOffer"), page.locator("#errorBox")
+        # Everything signing uses, without showing it if a test fails
+        remember = "() => { window.__before = JSON.stringify(state); }"
+        unchanged = "() => window.__before === JSON.stringify(state)"
+
+        def assert_first_address():
+            page.wait_for_selector("#btnCheckBalance:not([disabled])")
+            assert page.evaluate(unchanged), "something of the second address is left"
+            assert page.inner_text("#derivedAddress").strip() == first, "the page shows the second address"
+            assert offer.is_visible(), "the offer is gone"
+
+        def look_at_both():
+            page.fill("#wifInput", bill["private_key_wif"])
+            page.check('input[value="segwit"]')
+            page.click("#btnDerive")
+            page.click("#btnCheckBalance")
+            offer.wait_for()
+            page.evaluate(remember)
+            page.click("#btnOtherAddress")
+            page.get_by_text(BOTH_EMPTY, exact=True).wait_for()
+            assert_first_address()
+
+        def last_asked():
+            return [u.split("/")[5] for _m, u, _b in site.mempool if "/address/" in u][-1]
+
+        # Coins arrive at the first address: an ordinary SegWit bill.
+        look_at_both()
+        site.funded.add(first)
+        page.click("#btnCheckBalance")
+        page.wait_for_selector("#cardStep3:not(.hidden)")
+        assert last_asked() == first and not page.is_visible("#foundNote")
+        finish(page, "#btnSweep")
+        tip = UTXO_SATS * 99 // 10_000
+        assert_broadcast(site, [(UTXO_SATS - tip - 142 * FEE_RATE, script(ADDRESS_1)),
+                                (tip, script(DONATION_ADDRESS))])
+        items, = witnesses(site.broadcasts()[0])
+        assert len(items) == 2 and items[1] == bill["public_key_hex"], "not an ordinary SegWit spend"
+
+        # Coins arrive at the second address: found through the offer, which is still there.
+        page.click("text=Sweep Another")
+        site.funded.clear()
+        site.mempool.clear()
+        look_at_both()
+        site.funded.add(bill["address"])
+        page.click("#btnCheckBalance")
+        error.get_by_text("No coins found").wait_for()
+        assert last_asked() == first
+        page.click("#btnOtherAddress")
+        page.wait_for_selector("#cardStep3:not(.hidden)")
+        assert page.is_visible("#foundNote") and page.inner_text("#foundAddress").strip() == bill["address"]
+        finish(page, "#btnSweep")
+        assert_backup_key_spend(site, page, bill, "bill", ADDRESS_1, tip)
+
+        # No answer at the second address, then a good one.
+        page.click("text=Sweep Another")
+        site.funded.clear()
+        look_at_both()
+        for fault in ("network", "server"):
+            page.route(f"**/{bill['address']}/utxo", lambda route:
+                       route.abort() if fault == "network" else route.fulfill(status=503))
+            page.click("#btnOtherAddress")
+            error.get_by_text("Request failed").wait_for()
+            assert_first_address()
+            page.unroute(f"**/{bill['address']}/utxo")
+        logged = [p for p in site.problems if p.startswith("console error at") and bill["address"] in p]
+        assert len(logged) == len(site.problems) == 2, "other errors than the two failed requests"
+        site.problems.clear()
+        site.funded.add(bill["address"])
+        page.click("#btnOtherAddress")
+        page.wait_for_selector("#cardStep3:not(.hidden)")
+
+        # Overtaken by Start Over and by another link: the answer is dropped.
+        for answer in ("coins", "failure"):
+            for overtake in ("start over", "link"):
+                page.goto("about:blank")
+                page.goto(f"{site.base}/sweep.html")
+                page.fill("#wifInput", bill["private_key_wif"])
+                page.click("#btnDerive")
+                page.click("#btnCheckBalance")
+                offer.wait_for()
+                held = []
+                page.route(f"**/{bill['address']}/utxo", lambda route: held.append(route))
+                page.click("#btnOtherAddress")
+                wait_until_held(page, held)
+                if overtake == "link":
+                    page.goto(f"{site.base}/sweep.html#wif={WIF_2}&network=mainnet&type=segwit")
+                    assert_bill_loaded(page, WIF_2, "mainnet", "segwit")
+                else:
+                    page.click("#cardStep2 button:has-text('Start Over')")
+                    page.fill("#wifInput", WIF_2)
+                page.click("#btnDerive")
+                page.evaluate(remember)
+                held[0].fallback() if answer == "coins" else held[0].abort()
+                page.wait_for_selector("#btnCheckBalance:not([disabled])")
+                assert page.evaluate(unchanged), f"{answer} after {overtake}: reached the next bill"
+                assert page.inner_text("#derivedAddress").strip() == ADDRESS_2
+                assert page.is_visible("#cardStep2") and not error.is_visible() and not offer.is_visible()
+                page.unroute(f"**/{bill['address']}/utxo")
+        assert len(site.problems) == 2 and all(bill["address"] in p for p in site.problems)
+        site.problems.clear()
+        assert_no_key_left(site, page, bill)
+
+
+def test_answers_in_the_wrong_order(site):
+    """Several requests at once: an old one neither frees the button nor mixes the two addresses.
+
+    The button is disabled during a request, so the test starts the extra ones by calling the
+    function behind it.
+    """
+    for late in ("coins", "failure"):
+        with site.page() as page:
+            bill, _file, _name = backup_key_bill(page, site.base)
+            first = page.evaluate("""hex => BitcoinCrypto.deriveSegwitAddressFromPrivkey(
+                BitcoinCrypto.hexToBytes(hex), 'mainnet').address""", bill["private_key_hex"])
+            site.funded.clear()
+            site.mempool.clear()
+            held = []
+            page.route("**/utxo", lambda route: held.append(route))
+            check, offer = page.locator("#btnCheckBalance"), page.locator("#btnOtherAddress")
+
+            def answer(route, coins):
+                with page.expect_response(route.request.url):
+                    route.fulfill(json=[{"txid": txid, "vout": 0, "value": UTXO_SATS} for txid in coins])
+                page.wait_for_timeout(100)
+
+            def assert_busy():
+                assert check.is_disabled() and check.locator(".spinner").count() == 1, \
+                    "an old answer freed the button during a newer request"
+
+            page.fill("#wifInput", WIF_2)
+            page.click("#btnDerive")
+            check.click()
+            wait_until_held(page, held)
+            page.click("#cardStep2 button:has-text('Start Over')")
+            page.fill("#wifInput", bill["private_key_wif"])
+            page.click("#btnDerive")
+            page.evaluate("() => { checkBalance(); }")
+            wait_until_held(page, held, 2)
+            answer(held[0], ["22" * 32])  # of the bill before
+            assert_busy()
+            page.evaluate("() => { checkBalance(); }")
+            wait_until_held(page, held, 3)
+            answer(held[1], [])
+            assert_busy()
+            offer.click()
+            wait_until_held(page, held, 4)
+            answer(held[3], [UTXO_TXID])  # the second address has coins
+            page.wait_for_selector("#cardStep3:not(.hidden)")
+            assert check.is_enabled() and check.text_content().strip() == "Check Balance"
+            page.evaluate("() => { window.__before = JSON.stringify(state); }")
+            if late == "coins":
+                answer(held[2], ["33" * 32])  # the late one: coins at the first address
+            else:
+                held[2].abort()
+                page.wait_for_timeout(300)
+                assert len(site.problems) == 1 and first in site.problems.pop()
+            same = page.evaluate("() => window.__before === JSON.stringify(state)")
+            assert same, "a late answer for the first address changed the bill"
+            assert page.text_content("#errorBox").startswith("No coins found") and not page.is_visible("#errorBox")
+            finish(page, "#btnSweep")
+            assert_backup_key_spend(site, page, bill, "bill", ADDRESS_1, UTXO_SATS * 99 // 10_000)
+
+
+def test_hint_about_the_kind_only_after_a_choice_by_hand(site):
+    """A link knows the kind of its bill, so the page does not send its owner to another one."""
+    hint = 'If your bill has no backup key, press "Start Over" and choose "SegWit" instead.'
+    with site.page() as page:
+        bill, _file, _name = backup_key_bill(page, site.base)
+        for link_kind, by_hand in (("segwit_backup", False), ("segwit", True), (None, True)):
+            page.goto("about:blank")
+            page.goto(bill_link(site, bill, kind=link_kind) if link_kind else f"{site.base}/sweep.html")
+            page.fill("#wifInput", bill["private_key_wif"])
+            page.check('input[value="segwit_backup"]')
+            page.click("#btnDerive")
+            page.click("#btnCheckBalance")
+            page.wait_for_selector("#errorBox:not(.hidden)")
+            said = page.inner_text("#errorBox")
+            assert "No coins found" in said and (hint in said) == by_hand, f"link {link_kind}: {said}"
 
 
 def test_balance_of_an_abandoned_bill_is_dropped(site):
@@ -904,7 +1088,10 @@ def test_balance_of_an_abandoned_bill_is_dropped(site):
 def test_wrong_kind_of_key_is_refused(site):
     network = "This key is for a test network. Choose that network."
     mainnet = "This key is for mainnet. Choose that network."
-    flag = "This key is marked as uncompressed. No bill with a backup key has such a key."
+    flag = "This key cannot belong to a bill with a backup key. Check the key and the address type."
+    after_offer = {
+        flag: "This key cannot belong to a bill with a backup key, so there is no second address.",
+        **{text: text + ' Press "Start Over" to go back.' for text in (network, mainnet)}}
     with site.page() as page:
         bill, _file, _name = backup_key_bill(page, site.base)
         wifs = page.evaluate("""hex => ['mainnet', 'testnet4'].flatMap(n => [true, false].map(c =>
@@ -921,9 +1108,9 @@ def test_wrong_kind_of_key_is_refused(site):
             page.click("#btnDerive")
             page.click("#btnCheckBalance")
             page.click("#btnOtherAddress")
-            page.get_by_text(message, exact=True).wait_for()
+            page.get_by_text(after_offer[message], exact=True).wait_for()
             assert page.evaluate("() => state.addressType") == "segwit"
-            page.click("text=Start Over")
+            page.click("#cardStep2 button:has-text('Start Over')")
         asked = [url for _m, url, _b in site.mempool if bill["address"] in url]
         assert not asked and not site.broadcasts()
 
@@ -980,8 +1167,15 @@ def test_backup_file_takes_the_coins_back(site):
 
 
 def test_changed_backup_file_is_refused(site):
+    reasons = {
+        "type": "its type is wrong", "network": "its network is not known",
+        "backup key or network": "its backup key is not valid for its network",
+        "backup key": "its backup key is not valid", "public key": "its public key is not valid",
+        "script": "its script does not fit its keys", "address": "its address does not fit its keys",
+        "descriptor": "its descriptor does not fit its keys"}
+
     def message(part):
-        return f"This backup file is damaged or was changed ({part}). Use another copy of it."
+        return f"This backup file is damaged or was changed: {reasons[part]}. Use another copy of the file."
 
     with site.page() as page, tempfile.TemporaryDirectory() as folder:
         bill, file, _name = backup_key_bill(page, site.base)
@@ -1036,7 +1230,8 @@ def test_changed_backup_file_is_refused(site):
                     refused({k: v for k, v in file.items() if k != field}, message(part))
             except Exception:
                 raise AssertionError(f"{field}, for the reason '{part}': not refused as expected") from None
-        refused(regtest_file, "This bill is for regtest, which needs the local server.")
+        refused(regtest_file, "This bill is for regtest, a local test network. Open this page from the "
+                              "local test server, then import the file again.")
 
         assert page.evaluate("() => window.__signed") == 0
         assert not [u for _m, u, _b in site.mempool if "/address/" in u or u.endswith("/tx")]
@@ -1250,6 +1445,9 @@ TESTS = [
     test_unknown_type_in_a_link_is_refused,
     test_backup_key_bill_sweeps_from_its_link,
     test_typed_key_offers_the_other_address,
+    test_second_address_without_coins_changes_nothing,
+    test_answers_in_the_wrong_order,
+    test_hint_about_the_kind_only_after_a_choice_by_hand,
     test_balance_of_an_abandoned_bill_is_dropped,
     test_wrong_kind_of_key_is_refused,
     test_backup_file_takes_the_coins_back,

@@ -63,7 +63,7 @@ are part of the format. Fixed test vectors protect them.
 4. **Generator**: a checkbox under SegWit, marked experimental, off by default, **only for the test networks**. Such a bill offers this
    backup file and not the "Download Backup" copy of the bill's key, which would blur who spent the coins. The page still shows the
    bill's key, as it does for every bill.
-5. **Bill**: the type is printed, with a sentence such as "Use the link: other wallets will show 0." Its picture is reviewed.
+5. **Bill**: the type is printed, exactly as `SegWit (backup key)`, because the sweep page asks for it in these words, with a sentence such as "Use the link: other wallets will show 0." Its picture is reviewed.
 6. **Which key was used**: after the sweep, a line in the README tells how to read it from the transaction. No new page.
 7. **Claude Desktop tool**: nothing yet. It follows when real coins are allowed, with a new bundle that the owner approves.
 

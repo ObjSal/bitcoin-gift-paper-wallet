@@ -1297,7 +1297,10 @@ function segwitBackupKeyFromWif(wif, network) {
             : 'This key is for a test network. Choose that network.');
     }
     if (!compressed) {
-        throw new Error('This key is marked as uncompressed. No bill with a backup key has such a key.');
+        const error = new Error('This key cannot belong to a bill with a backup key. ' +
+            'Check the key and the address type.');
+        error.code = 'uncompressed'; // for a page that says it in other words
+        throw error;
     }
     return privateKey;
 }
@@ -1332,32 +1335,32 @@ function segwitBackupFileName(address) {
  * Throws if anything in the file differs from that. The error names the part, never its value.
  */
 function readSegwitBackupFile(data) {
-    const refuse = part => {
-        throw new Error(`This backup file is damaged or was changed (${part}). Use another copy of it.`);
+    const refuse = reason => {
+        throw new Error(`This backup file is damaged or was changed: ${reason}. Use another copy of the file.`);
     };
-    if (data.type !== SEGWIT_BACKUP_TYPE) refuse('type');
-    if (!['mainnet', 'testnet4', 'regtest'].includes(data.network)) refuse('network');
+    if (data.type !== SEGWIT_BACKUP_TYPE) refuse('its type is wrong');
+    if (!['mainnet', 'testnet4', 'regtest'].includes(data.network)) refuse('its network is not known');
 
     let backupPrivkey;
     try {
         backupPrivkey = segwitBackupKeyFromWif(data.segwit_backup_private_key_wif, data.network);
-    } catch { refuse('backup key or network'); }
+    } catch { refuse('its backup key is not valid for its network'); }
 
-    if (!/^0[23][0-9a-f]{64}$/.test(data.bill_public_key_hex)) refuse('public key');
+    if (!/^0[23][0-9a-f]{64}$/.test(data.bill_public_key_hex)) refuse('its public key is not valid');
     let billPubkey, right;
     try {
         billPubkey = hexToBytes(data.bill_public_key_hex);
         right = buildSegwitBackupFile(backupPrivkey, billPubkey, data.network);
-    } catch { refuse('public key'); }
+    } catch { refuse('its public key is not valid'); }
 
-    for (const [field, part] of [
-        ['segwit_backup_private_key_wif', 'backup key'],
-        ['bill_public_key_hex', 'public key'],
-        ['script_hex', 'script'],
-        ['address', 'address'],
-        ['private_descriptor', 'descriptor'],
+    for (const [field, reason] of [
+        ['segwit_backup_private_key_wif', 'its backup key is not valid'],
+        ['bill_public_key_hex', 'its public key is not valid'],
+        ['script_hex', 'its script does not fit its keys'],
+        ['address', 'its address does not fit its keys'],
+        ['private_descriptor', 'its descriptor does not fit its keys'],
     ]) {
-        if (data[field] !== right[field]) refuse(part);
+        if (data[field] !== right[field]) refuse(reason);
     }
     return Object.assign(deriveSegwitBackupFromBackupKey(backupPrivkey, billPubkey, data.network),
         { backupPrivkey, network: data.network });
