@@ -155,7 +155,7 @@
 
         .backup-option label {
             display: flex;
-            align-items: center;
+            align-items: flex-start;
             gap: 0.75rem;
             cursor: pointer;
             font-size: 0.95rem;
@@ -168,6 +168,7 @@
             accent-color: var(--btc-orange);
             cursor: pointer;
             flex-shrink: 0;
+            margin-top: 2px;
         }
 
         .backup-option .info {
@@ -415,7 +416,7 @@
                 <div class="option-card" id="optTaproot" onclick="selectType('taproot')">
                     <span class="badge badge-taproot">Taproot</span>
                     <h3>Taproot (P2TR)</h3>
-                    <p>Modern bc1p... address with an optional backup key. Its public key is visible from the start. That is safe today, but could matter if quantum computers one day break today's signatures.</p>
+                    <p>Modern bc1p... address with an optional backup key. Its public key is visible from the start: safe today, but it could matter if quantum computers ever break Bitcoin's current signatures.</p>
                 </div>
             </div>
 
@@ -425,12 +426,10 @@
                     <div>
                         <strong>Enable Recovery Backup Key</strong> (Experimental)
                         <div class="info">
-                            Creates a second private key that can also spend from this address.
-                            Keep this backup key safe — if the recipient loses their printed bill,
-                            you can recover the funds using this backup key.
-                            With it you can also take the coins back at any time, until the recipient
-                            moves them to their own wallet. Even without it, whoever makes a bill could
-                            keep a copy of its key.
+                            A second private key that can also spend from this address. Keep it safe:
+                            with it you can recover the coins if the recipient loses the bill, or take
+                            them back at any time, until the recipient moves them to their own wallet.
+                            Even without it, whoever makes a bill could keep a copy of its key.
                         </div>
                     </div>
                 </label>
