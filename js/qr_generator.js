@@ -42,7 +42,7 @@ const CAPACITY_TABLE = {
     17: { [EC_L]: [815,28,1,107,5,108],[EC_M]: [815,28,10,46,1,47],[EC_Q]: [815,28,1,22,15,23],[EC_H]: [815,28,2,14,17,15] },
     18: { [EC_L]: [901,30,5,120,1,121],[EC_M]: [901,26,9,43,4,44],[EC_Q]: [901,28,17,22,1,23],[EC_H]: [901,28,2,14,19,15] },
     19: { [EC_L]: [991,28,3,113,4,114],[EC_M]: [991,26,3,44,11,45],[EC_Q]: [991,26,17,21,4,22],[EC_H]: [991,26,9,13,16,14] },
-    20: { [EC_L]: [1085,28,3,107,5,108],[EC_M]: [1085,26,3,41,13,42],[EC_Q]: [1085,28,15,24,5,25],[EC_H]: [1085,28,15,15,10,16] },
+    20: { [EC_L]: [1085,28,3,107,5,108],[EC_M]: [1085,26,3,41,13,42],[EC_Q]: [1085,30,15,24,5,25],[EC_H]: [1085,28,15,15,10,16] },
 };
 
 function _maxDataCapacity(version, ecLevel) {
@@ -52,8 +52,8 @@ function _maxDataCapacity(version, ecLevel) {
 
 const ALIGNMENT_POSITIONS = {
     1: [], 2: [6,18], 3: [6,22], 4: [6,26], 5: [6,30],
-    6: [6,34], 7: [6,22,38], 8: [6,24,42], 9: [6,26,46], 10: [6,28,52],
-    11: [6,30,56], 12: [6,32,58], 13: [6,34,62], 14: [6,26,46,66],
+    6: [6,34], 7: [6,22,38], 8: [6,24,42], 9: [6,26,46], 10: [6,28,50],
+    11: [6,30,54], 12: [6,32,58], 13: [6,34,62], 14: [6,26,46,66],
     15: [6,26,48,70], 16: [6,26,50,74], 17: [6,30,54,78], 18: [6,30,56,82],
     19: [6,30,58,86], 20: [6,34,62,90],
 };
@@ -187,14 +187,13 @@ function _encodeData(text, mode, version, ecLevel) {
         const encoded = new TextEncoder().encode(text);
         for (const ch of encoded) addBits(ch, 8);
     } else if (mode === MODE_ALPHANUMERIC) {
-        const textUpper = text.toUpperCase();
-        for (let i = 0; i < textUpper.length - 1; i += 2) {
-            const val = ALPHANUMERIC_CHARS.indexOf(textUpper[i]) * 45 +
-                        ALPHANUMERIC_CHARS.indexOf(textUpper[i + 1]);
+        for (let i = 0; i < text.length - 1; i += 2) {
+            const val = ALPHANUMERIC_CHARS.indexOf(text[i]) * 45 +
+                        ALPHANUMERIC_CHARS.indexOf(text[i + 1]);
             addBits(val, 11);
         }
-        if (textUpper.length % 2) {
-            addBits(ALPHANUMERIC_CHARS.indexOf(textUpper[textUpper.length - 1]), 6);
+        if (text.length % 2) {
+            addBits(ALPHANUMERIC_CHARS.indexOf(text[text.length - 1]), 6);
         }
     }
 
@@ -430,12 +429,13 @@ function _addFormatInfo(matrix, size, ecLevel, maskId) {
         matrix[positionsV[i]][8] = !!((formatBits >> (6 - i)) & 1);
     }
 
-    // Second copy around top-right and bottom-left finders
-    for (let i = 0; i < 8; i++) {
+    // Second copy: bits 14..8 up column 8 from the bottom, bits 7..0 along row 8
+    // to the right edge. The module between them, (size - 8, 8), is always dark.
+    for (let i = 0; i < 7; i++) {
         matrix[size - 1 - i][8] = !!((formatBits >> (14 - i)) & 1);
     }
-    for (let i = 0; i < 7; i++) {
-        matrix[8][size - 7 + i] = !!((formatBits >> (6 - i)) & 1);
+    for (let i = 0; i < 8; i++) {
+        matrix[8][size - 8 + i] = !!((formatBits >> (7 - i)) & 1);
     }
 }
 
@@ -516,23 +516,21 @@ function _scoreMask(matrix, size) {
 /**
  * Generate a QR code matrix for the given text.
  * Returns a 2D array of booleans (true = dark module).
+ *
+ * The text is encoded exactly as given, never in capitals: a WIF key in
+ * capitals is a different, useless text. Pass a bech32 address in capitals
+ * to get the smaller alphanumeric code.
  */
 function generateQR(text, ecLevel) {
     if (ecLevel === undefined) ecLevel = EC_M;
 
     // Determine encoding mode
-    const textUpper = text.toUpperCase();
-    let mode, encodeText;
-    if ([...textUpper].every(c => ALPHANUMERIC_CHARS.includes(c))) {
-        mode = MODE_ALPHANUMERIC;
-        encodeText = textUpper;
-    } else {
-        mode = MODE_BYTE;
-        encodeText = text;
-    }
+    const mode = [...text].every(c => ALPHANUMERIC_CHARS.includes(c))
+        ? MODE_ALPHANUMERIC
+        : MODE_BYTE;
 
-    const version = _chooseVersion(encodeText.length, mode, ecLevel);
-    const dataCodewords = _encodeData(encodeText, mode, version, ecLevel);
+    const version = _chooseVersion(text.length, mode, ecLevel);
+    const dataCodewords = _encodeData(text, mode, version, ecLevel);
     const finalCodewords = _addEcCodewords(dataCodewords, version, ecLevel);
 
     const { matrix, reserved, size } = _createMatrix(version);

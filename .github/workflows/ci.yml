@@ -68,6 +68,9 @@ jobs:
       - name: Python CSPRNG binding tests
         run: python3 tests/test_csprng_binding.py
 
+      - name: QR codes read back (JavaScript and Python, bills included)
+        run: python3 tests/test_qr_codes.py
+
       - name: Server security tests
         run: python3 tests/test_server_security.py
 

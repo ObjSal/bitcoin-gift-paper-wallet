@@ -27,7 +27,7 @@ MODE_BYTE = 0b0100
 ALPHANUMERIC_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
 
 # Capacity table: version -> EC level -> (total_codewords, ec_codewords_per_block, num_blocks_group1, data_cw_group1, num_blocks_group2, data_cw_group2)
-# Simplified for versions 1-10
+# Versions 1-20, the same as js/qr_generator.js
 CAPACITY_TABLE = {
     1: {EC_L: (26, 7, 1, 19, 0, 0), EC_M: (26, 10, 1, 16, 0, 0), EC_Q: (26, 13, 1, 13, 0, 0), EC_H: (26, 17, 1, 9, 0, 0)},
     2: {EC_L: (44, 10, 1, 34, 0, 0), EC_M: (44, 16, 1, 28, 0, 0), EC_Q: (44, 22, 1, 22, 0, 0), EC_H: (44, 28, 1, 16, 0, 0)},
@@ -39,6 +39,16 @@ CAPACITY_TABLE = {
     8: {EC_L: (242, 24, 2, 97, 0, 0), EC_M: (242, 22, 2, 38, 2, 39), EC_Q: (242, 22, 4, 18, 2, 19), EC_H: (242, 26, 4, 14, 2, 15)},
     9: {EC_L: (292, 30, 2, 116, 0, 0), EC_M: (292, 22, 3, 36, 2, 37), EC_Q: (292, 20, 4, 16, 4, 17), EC_H: (292, 24, 4, 12, 4, 13)},
     10: {EC_L: (346, 18, 2, 68, 2, 69), EC_M: (346, 26, 4, 43, 1, 44), EC_Q: (346, 24, 6, 19, 2, 20), EC_H: (346, 28, 6, 15, 2, 16)},
+    11: {EC_L: (404, 20, 4, 81, 0, 0), EC_M: (404, 30, 1, 50, 4, 51), EC_Q: (404, 28, 4, 22, 4, 23), EC_H: (404, 24, 3, 12, 8, 13)},
+    12: {EC_L: (466, 24, 2, 92, 2, 93), EC_M: (466, 22, 6, 36, 2, 37), EC_Q: (466, 26, 4, 20, 6, 21), EC_H: (466, 28, 7, 14, 4, 15)},
+    13: {EC_L: (532, 26, 4, 107, 0, 0), EC_M: (532, 22, 8, 37, 1, 38), EC_Q: (532, 24, 8, 20, 4, 21), EC_H: (532, 22, 12, 11, 4, 12)},
+    14: {EC_L: (581, 30, 3, 115, 1, 116), EC_M: (581, 24, 4, 40, 5, 41), EC_Q: (581, 20, 11, 16, 5, 17), EC_H: (581, 24, 11, 12, 5, 13)},
+    15: {EC_L: (655, 22, 5, 87, 1, 88), EC_M: (655, 24, 5, 41, 5, 42), EC_Q: (655, 30, 5, 24, 7, 25), EC_H: (655, 24, 11, 12, 7, 13)},
+    16: {EC_L: (733, 24, 5, 98, 1, 99), EC_M: (733, 28, 7, 45, 3, 46), EC_Q: (733, 24, 15, 19, 2, 20), EC_H: (733, 30, 3, 15, 13, 16)},
+    17: {EC_L: (815, 28, 1, 107, 5, 108), EC_M: (815, 28, 10, 46, 1, 47), EC_Q: (815, 28, 1, 22, 15, 23), EC_H: (815, 28, 2, 14, 17, 15)},
+    18: {EC_L: (901, 30, 5, 120, 1, 121), EC_M: (901, 26, 9, 43, 4, 44), EC_Q: (901, 28, 17, 22, 1, 23), EC_H: (901, 28, 2, 14, 19, 15)},
+    19: {EC_L: (991, 28, 3, 113, 4, 114), EC_M: (991, 26, 3, 44, 11, 45), EC_Q: (991, 26, 17, 21, 4, 22), EC_H: (991, 26, 9, 13, 16, 14)},
+    20: {EC_L: (1085, 28, 3, 107, 5, 108), EC_M: (1085, 26, 3, 41, 13, 42), EC_Q: (1085, 30, 15, 24, 5, 25), EC_H: (1085, 28, 15, 15, 10, 16)},
 }
 
 # Max data capacity in bytes per version/EC level (byte mode)
@@ -58,7 +68,17 @@ ALIGNMENT_POSITIONS = {
     7: [6, 22, 38],
     8: [6, 24, 42],
     9: [6, 26, 46],
-    10: [6, 28, 52],
+    10: [6, 28, 50],
+    11: [6, 30, 54],
+    12: [6, 32, 58],
+    13: [6, 34, 62],
+    14: [6, 26, 46, 66],
+    15: [6, 26, 48, 70],
+    16: [6, 26, 50, 74],
+    17: [6, 30, 54, 78],
+    18: [6, 30, 56, 82],
+    19: [6, 30, 58, 86],
+    20: [6, 34, 62, 90],
 }
 
 
@@ -130,7 +150,7 @@ def rs_encode(data, nsym):
 
 def _choose_version(data_len, mode, ec_level):
     """Choose the smallest QR version that fits the data."""
-    for version in range(1, 11):
+    for version in range(1, 21):
         capacity = _max_data_capacity(version, ec_level)
         # Calculate how many data bits we need
         bits_needed = 4  # Mode indicator
@@ -160,7 +180,7 @@ def _choose_version(data_len, mode, ec_level):
         if bytes_needed <= capacity:
             return version
 
-    raise ValueError(f"Data too long for QR code (need {bytes_needed} bytes, max version 10)")
+    raise ValueError(f"Data too long for QR code (need {bytes_needed} bytes, max version 20)")
 
 
 def _encode_data(text, mode, version, ec_level):
@@ -186,12 +206,11 @@ def _encode_data(text, mode, version, ec_level):
         for ch in text.encode('utf-8'):
             add_bits(ch, 8)
     elif mode == MODE_ALPHANUMERIC:
-        text_upper = text.upper()
-        for i in range(0, len(text_upper) - 1, 2):
-            val = ALPHANUMERIC_CHARS.index(text_upper[i]) * 45 + ALPHANUMERIC_CHARS.index(text_upper[i + 1])
+        for i in range(0, len(text) - 1, 2):
+            val = ALPHANUMERIC_CHARS.index(text[i]) * 45 + ALPHANUMERIC_CHARS.index(text[i + 1])
             add_bits(val, 11)
-        if len(text_upper) % 2:
-            add_bits(ALPHANUMERIC_CHARS.index(text_upper[-1]), 6)
+        if len(text) % 2:
+            add_bits(ALPHANUMERIC_CHARS.index(text[-1]), 6)
 
     # Terminator
     capacity = _max_data_capacity(version, ec_level) * 8
@@ -408,10 +427,11 @@ def _add_format_info(matrix, size, ec_level, mask_id):
             remainder ^= generator << i
     format_bits = ((data << 10) | remainder) ^ 0b101010000010010
 
-    # Place format bits
-    # Around top-left finder
+    # Place format bits around top-left finder
+    # Horizontal: bits 14..7 along row 8
     positions_h = [0, 1, 2, 3, 4, 5, 7, 8]
-    positions_v = [8, 7, 5, 4, 3, 2, 1, 0]
+    # Vertical: bits 6..0 along column 8 (row 7, skip 6, then 5..0)
+    positions_v = [7, 5, 4, 3, 2, 1, 0]
 
     for i in range(8):
         bit = bool((format_bits >> (14 - i)) & 1)
@@ -421,18 +441,36 @@ def _add_format_info(matrix, size, ec_level, mask_id):
         bit = bool((format_bits >> (6 - i)) & 1)
         matrix[positions_v[i]][8] = bit
 
-    # Around top-right and bottom-left finders
-    for i in range(8):
+    # Second copy: bits 14..8 up column 8 from the bottom, bits 7..0 along row 8
+    # to the right edge. The module between them, (size - 8, 8), is always dark.
+    for i in range(7):
         bit = bool((format_bits >> (14 - i)) & 1)
         matrix[size - 1 - i][8] = bit
 
-    for i in range(7):
-        bit = bool((format_bits >> (6 - i)) & 1)
-        matrix[8][size - 7 + i] = bit
+    for i in range(8):
+        bit = bool((format_bits >> (7 - i)) & 1)
+        matrix[8][size - 8 + i] = bit
 
-    # Special case - bit 8
-    bit8 = bool((format_bits >> 7) & 1)
-    matrix[8][8] = bit8  # This might not be exactly right but works for our purposes
+
+def _add_version_info(matrix, size, version):
+    """Add version information to the matrix (version 7 and larger)."""
+    if version < 7:
+        return
+
+    # BCH(18,6) encoding of version number
+    remainder = version << 12
+    generator = 0x1F25
+    for i in range(5, -1, -1):
+        if remainder & (1 << (i + 12)):
+            remainder ^= generator << i
+    version_bits = (version << 12) | remainder
+
+    # Place in two 6x3 blocks
+    for i in range(6):
+        for j in range(3):
+            bit = bool((version_bits >> (i * 3 + j)) & 1)
+            matrix[i][size - 11 + j] = bit
+            matrix[size - 11 + j][i] = bit
 
 
 def _score_mask(matrix, size):
@@ -477,21 +515,22 @@ def generate_qr(text, ec_level=EC_M):
     """Generate a QR code matrix for the given text.
 
     Returns a 2D list of booleans (True = dark module).
+
+    The text is encoded exactly as given, never in capitals: a WIF key in
+    capitals is a different, useless text. Pass a bech32 address in capitals
+    to get the smaller alphanumeric code.
     """
     # Determine encoding mode
-    text_upper = text.upper()
-    if all(c in ALPHANUMERIC_CHARS for c in text_upper):
+    if all(c in ALPHANUMERIC_CHARS for c in text):
         mode = MODE_ALPHANUMERIC
-        encode_text = text_upper
     else:
         mode = MODE_BYTE
-        encode_text = text
 
     # Choose version
-    version = _choose_version(len(encode_text), mode, ec_level)
+    version = _choose_version(len(text), mode, ec_level)
 
     # Encode data
-    data_codewords = _encode_data(encode_text, mode, version, ec_level)
+    data_codewords = _encode_data(text, mode, version, ec_level)
 
     # Add error correction
     final_codewords = _add_ec_codewords(data_codewords, version, ec_level)
@@ -510,6 +549,7 @@ def generate_qr(text, ec_level=EC_M):
     for mask_id in range(8):
         masked = _apply_mask(matrix, reserved, size, mask_id)
         _add_format_info(masked, size, ec_level, mask_id)
+        _add_version_info(masked, size, version)
         score = _score_mask(masked, size)
         if score < best_score:
             best_score = score
