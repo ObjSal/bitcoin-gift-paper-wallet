@@ -29,7 +29,7 @@ const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
 const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 21;
+const EXPECTED_TESTS = 27;
 
 const MANIFEST_PATH = path.join(PROJECT_ROOT, 'mcp', 'manifest.json');
 const MANIFEST_VERSION = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')).version;
@@ -80,6 +80,183 @@ function addressOpenedBy(wif, type) {
     if (type === 'segwit') return BitcoinCrypto.deriveSegwitAddressFromPrivkey(key, 'mainnet').address;
     if (type === 'taproot') key = BitcoinCrypto.taprootTweakSeckey(key, null);
     return BitcoinCrypto.deriveTaprootAddressFromTweakedPrivkey(key, 'mainnet').address;
+}
+
+// ── Bill names ───────────────────────────────────────────────────────────────
+// These servers name every bill after one second in 2001, so names must collide.
+
+const BILLS_DIR   = path.join(PROJECT_ROOT, 'generated-bills');
+const FIXED_CLOCK = path.join(__dirname, 'mocks', 'fixed_clock.js');
+const FIXED_TIME  = '2001-02-03T04-05-06';
+
+const fixedTimeFiles = () => fs.readdirSync(BILLS_DIR).filter(f => f.includes(FIXED_TIME)).sort();
+const removeFixedTimeFiles = () => fixedTimeFiles().forEach(f => fs.unlinkSync(path.join(BILLS_DIR, f)));
+const billNames = (type, from, to) => Array.from({ length: to - from + 1 },
+    (_, i) => `wallet_${type}_${FIXED_TIME}${from + i === 1 ? '' : `-${from + i}`}`);
+
+async function withFixedClock(test, env = {}) {
+    const client = new Client({ name: 'names-test', version: '1.0.0' });
+    await client.connect(new StdioClientTransport({
+        command: 'node',
+        args: ['--require', MOCK_MEMPOOL, '--require', FIXED_CLOCK, SERVER_PATH],
+        cwd: PROJECT_ROOT,
+        env: { ...process.env, TEST_NOW: '2001-02-03T04:05:06.000Z', ...env },
+    }));
+    try { return await test(client); } finally { await client.close(); }
+}
+
+// Makes a bill and keeps the bytes of its two files as they are right after the call.
+async function makeBill(client, type) {
+    const r = await callToolJSON(client,
+        type === 'segwit' ? 'generate_segwit_wallet' : 'generate_taproot_wallet',
+        { network: 'mainnet', ...(type !== 'segwit' && { backup_key: type === 'taproot_tweaked' }) });
+    return { r, type, png: fs.readFileSync(r.bill_image), json: fs.readFileSync(r.metadata_json) };
+}
+
+// The bills have exactly these names, each picture belongs to its JSON, and no file has changed.
+async function checkBills(bills, names) {
+    const made = bills.map(b => path.basename(b.r.bill_image, '.png')).sort();
+    assert(JSON.stringify(made) === JSON.stringify([...names].sort()), `names: ${made.join(', ')}`);
+    for (const { r, type, png, json } of bills) {
+        const name = path.basename(r.bill_image, '.png');
+        assert(r.metadata_json === r.bill_image.replace(/\.png$/, '.json'), `${name}: another name for the JSON`);
+        assert(fs.readFileSync(r.bill_image).equals(png), `${name}: the picture was overwritten`);
+        assert(fs.readFileSync(r.metadata_json).equals(json), `${name}: the JSON was overwritten`);
+        const meta = JSON.parse(json);
+        const address = await readBillCode(r.bill_image, 35, 469, 284, 283);
+        const link = await readBillCode(r.bill_image, 1525, 40, 283, 284);
+        const key = new URLSearchParams((link || '').split('#')[1]).get('wif');
+        assert(address && address === meta.address.toUpperCase(), `${name}: picture and JSON have other addresses`);
+        // A message never shows the key.
+        assert(key && key === meta.private_key_wif, `${name}: picture and JSON have other keys`);
+        assert(addressOpenedBy(key, type) === meta.address, `${name}: the key opens another address`);
+        assert(r.address === meta.address && r.private_key_wif === key, `${name}: the result is another wallet`);
+    }
+}
+
+async function testBillNames() {
+    if (fs.existsSync(BILLS_DIR)) removeFixedTimeFiles();
+
+    // ── test_same_second ─────────────────────────────────────────────────
+    try {
+        await withFixedClock(async client => {
+            const bills = [];
+            for (const type of ['segwit', 'taproot', 'taproot_tweaked', 'segwit', 'taproot', 'segwit']) {
+                bills.push(await makeBill(client, type));
+            }
+            const names = [...billNames('segwit', 1, 3), ...billNames('taproot', 1, 3)];
+            await checkBills(bills, names);
+
+            const { r } = bills[5];
+            const file = path.basename(r.bill_image);
+            const { wallets } = await callToolJSON(client, 'list_generated_wallets');
+            const listed = wallets.filter(w => w.metadata_json.includes(FIXED_TIME));
+            assert(listed.length === 6, `${listed.length} of 6 bills listed`);
+            assert(listed.find(w => w.bill === file).address === r.address, 'Listed with another address');
+            const balances = await callToolJSON(client, 'check_all_balances', { network: 'mainnet' });
+            assert(balances.wallets.filter(w => w.file.includes(FIXED_TIME)).length === 6, 'A balance is missing');
+            const opened = await client.callTool({ name: 'open_wallet_bill', arguments: { filename: file } });
+            assert(opened.structuredContent.billFilename === file, 'Another bill opened');
+            assert(opened.structuredContent.address === r.address, 'Opened with another address');
+        });
+        pass('bills of the same second get names of their own (6 bills)');
+    } catch (e) { fail('bills of the same second', e.message); }
+    removeFixedTimeFiles();
+
+    // ── test_same_time ───────────────────────────────────────────────────
+    try {
+        await withFixedClock(a => withFixedClock(async b => {
+            const bills = await Promise.all(Array.from({ length: 12 }, (_, i) =>
+                makeBill(i % 2 ? a : b, i % 4 < 2 ? 'taproot' : 'taproot_tweaked')));
+            await checkBills(bills, billNames('taproot', 1, 12));
+        }));
+        pass('bills made at the same time get names of their own (2 servers, 12 bills)');
+    } catch (e) { fail('bills made at the same time', e.message); }
+    removeFixedTimeFiles();
+
+    // ── test_lone_files ──────────────────────────────────────────────────
+    try {
+        const [first, second, third] = billNames('segwit', 1, 3);
+        fs.writeFileSync(path.join(BILLS_DIR, `${first}.json`), '{"lone": "json"}');
+        fs.writeFileSync(path.join(BILLS_DIR, `${second}.png`), 'lone picture');
+        await withFixedClock(async client => checkBills([await makeBill(client, 'segwit')], [third]));
+        assert(fs.readFileSync(path.join(BILLS_DIR, `${first}.json`), 'utf8') === '{"lone": "json"}',
+            'The lone JSON was changed');
+        assert(fs.readFileSync(path.join(BILLS_DIR, `${second}.png`), 'utf8') === 'lone picture',
+            'The lone picture was changed');
+        assert(fixedTimeFiles().length === 4, `Files: ${fixedTimeFiles().join(', ')}`);
+        pass('a lone JSON or a lone picture takes the name too');
+    } catch (e) { fail('lone files', e.message); }
+    removeFixedTimeFiles();
+
+    // ── test_rivals ──────────────────────────────────────────────────────
+    // Another file takes the name after any check and before the server's open.
+    try {
+        const [first, second, third] = billNames('segwit', 1, 3);
+        const rivals = [`${first}.json`, `${second}.png`];
+        for (const stuck of ['', '.json']) {
+            await withFixedClock(async client => checkBills([await makeBill(client, 'segwit')], [third]),
+                { TEST_RIVALS: rivals.join(','), TEST_STUCK: stuck });
+            for (const file of rivals) {
+                assert(fs.readFileSync(path.join(BILLS_DIR, file), 'utf8') === 'rival', `${file} was changed`);
+            }
+            // The JSON that claimed the second name is gone, unless it cannot be deleted.
+            assert(fixedTimeFiles().length === (stuck ? 5 : 4), `Files: ${fixedTimeFiles().join(', ')}`);
+            removeFixedTimeFiles();
+        }
+        pass('a file that appears just before the open is never overwritten');
+    } catch (e) { fail('a file that appears just before the open', e.message); }
+    removeFixedTimeFiles();
+
+    // ── test_failed_json, test_failed_picture ────────────────────────────
+    // What goes wrong, the error, whether the JSON stays, and the size of the
+    // picture that stays (null: none).
+    const failures = {
+        'a failed JSON leaves no file': [
+            ['json-write-fail', /ENOSPC/, false, null],
+            ['json-write-fail', /ENOSPC/, false, 0, '.png'],
+            ['json-sync-fail', /EIO/, false, null],
+        ],
+        'a failed picture or a crash never costs the key': [
+            ['json-sync-crash', /closed/i, true, 0],
+            ['picture-write-fail', /ENOSPC/, true, null],
+            ['picture-write-fail', /ENOSPC/, true, 100, '.png'],
+            ['picture-sync-fail', /EIO/, true, null],
+            ['picture-write-crash', /closed/i, true, 100],
+        ],
+    };
+    for (const [name, cases] of Object.entries(failures)) {
+        try {
+            const [first, second] = billNames('segwit', 1, 2);
+            for (const [mode, expected, jsonStays, pictureSize, stuck = ''] of cases) {
+                const error = await withFixedClock(
+                    client => client.callTool({ name: 'generate_segwit_wallet', arguments: {} }).then(
+                        r => { assert(r.isError, `${mode}: no error`); return r.content[0].text; }, e => e.message),
+                    { TEST_DISK: mode, TEST_STUCK: stuck });
+                assert(!/bc1|[KL][1-9A-HJ-NP-Za-km-z]{51}/.test(error), `${mode}: the error shows the wallet`);
+                assert(expected.test(error), `${mode}: another error`);
+                const left = [jsonStays && `${first}.json`, pictureSize !== null && `${first}.png`].filter(Boolean);
+                assert(fixedTimeFiles().join() === left.join(), `${mode}: left ${fixedTimeFiles().join(', ')}`);
+                if (pictureSize !== null) {
+                    const { size } = fs.statSync(path.join(BILLS_DIR, `${first}.png`));
+                    assert(size === pictureSize, `${mode}: a picture of ${size} bytes`);
+                }
+                if (jsonStays) {
+                    const json = fs.readFileSync(path.join(BILLS_DIR, `${first}.json`));
+                    let meta = {};
+                    try { meta = JSON.parse(json); } catch (_) { /* its message could show the key */ }
+                    assert(meta.private_key_wif && addressOpenedBy(meta.private_key_wif, 'segwit') === meta.address,
+                        `${mode}: no key in the JSON`);
+                    await withFixedClock(async client => checkBills([await makeBill(client, 'segwit')], [second]));
+                    assert(fs.readFileSync(path.join(BILLS_DIR, `${first}.json`)).equals(json),
+                        `${mode}: the next bill changed the JSON`);
+                }
+                removeFixedTimeFiles();
+            }
+            pass(name);
+        } catch (e) { fail(name, e.message); }
+        removeFixedTimeFiles();
+    }
 }
 
 async function main() {
@@ -422,6 +599,8 @@ async function main() {
     }
 
     await client.close();
+
+    await testBillNames();
 
     // ── test_initialize_version_bundle ───────────────────────────────────
     // Mimic .mcpb layout: manifest.json at root, server/index.js entry point.
