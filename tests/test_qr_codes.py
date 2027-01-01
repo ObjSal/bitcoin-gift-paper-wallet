@@ -214,12 +214,16 @@ def test_js_bills_give_back_url_and_address(page, base):
     # The page offers regtest only when our own server answers; the keys still come from the page.
     page.route(f"{base}/api/health", lambda route: route.fulfill(json={"status": "ok"}))
     for network in ("mainnet", "testnet4", "regtest"):
-        for kind in ("segwit", "taproot", "tweaked"):
+        for kind in ("segwit", "taproot", "tweaked", "segwit_backup"):
+            if (network, kind) == ("mainnet", "segwit_backup"):
+                continue  # not made for real bitcoin
             page.goto(f"{base}/index.html")
-            page.click("#optSegwit" if kind == "segwit" else "#optTaproot")
+            page.click("#optSegwit" if kind.startswith("segwit") else "#optTaproot")
             if kind == "tweaked":
                 page.check("#backupCheckbox")
             page.select_option("#networkSelect", network)
+            if kind == "segwit_backup":
+                page.check("#segwitBackupCheckbox")
             page.click("#generateBtn")
             page.wait_for_selector("#results.visible")
             page.wait_for_function(
@@ -235,6 +239,13 @@ def test_js_bills_give_back_url_and_address(page, base):
                 "type": "taproot_tweaked" if kind == "tweaked" else kind})
             bill = from_data_url(page.get_attribute("#billImage", "src"))
             problems += [f"{network} {kind}: {p}" for p in bill_problems(bill, address.upper(), url)]
+            # The sweep page, opened with the code on the picture, shows the address on the bill.
+            page.goto("about:blank")
+            page.goto(read_qr_code(bill.crop(PRIVKEY_QR_BOX)) or url)
+            page.click("#btnDerive")
+            page.wait_for_selector("#cardStep2:not(.hidden)")
+            if page.inner_text("#derivedAddress").strip() != address:
+                problems.append(f"{network} {kind}: the code opens another address")
     assert not problems, "\n".join(problems)
 
 

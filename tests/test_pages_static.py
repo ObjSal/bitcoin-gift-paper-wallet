@@ -382,6 +382,7 @@ def test_hostile_txid_is_shown_as_text(site):
 
 
 SEGWIT_BACKUP, TAPROOT_BACKUP = "#downloadBillKeyBtn", "#downloadBackupBtn"
+BACKUP_KEY = "#downloadSegwitBackupBtn"  # of a SegWit bill with a separate backup key
 
 
 def save(page, button, folder):
@@ -394,10 +395,11 @@ def save(page, button, folder):
 
 
 def assert_backup_buttons(page, shown):
-    """Only the button in `shown` (or none), and the note only with the SegWit one."""
-    for button in (SEGWIT_BACKUP, TAPROOT_BACKUP):
+    """Only the button in `shown` (or none), and the note that belongs to it."""
+    for button in (SEGWIT_BACKUP, TAPROOT_BACKUP, BACKUP_KEY):
         assert page.is_visible(button) == (button == shown), f"{button}: wrong state"
     assert page.is_visible("#billKeyNote") == (shown == SEGWIT_BACKUP), "note: wrong state"
+    assert page.is_visible("#segwitBackupNote") == (shown == BACKUP_KEY), "note of the backup key: wrong state"
 
 
 def shown_address(page):
@@ -1289,6 +1291,256 @@ def test_changed_backup_file_is_refused(site):
         assert "original Taproot address" in page.inner_text("#addressNote")
 
 
+# ── Making a SegWit bill with a separate backup key ─────────────────────────
+
+CHOICE, TICK = "#segwitBackupOption", "#segwitBackupCheckbox"
+# Which keys are made, what each bill is drawn with (not its key), and the texts on it
+WATCH_GENERATOR = """() => {
+    window.__made = [];
+    window.__bills = [];
+    for (const name of ['generateSegwitAddress', 'generateTaprootAddress', 'generateSegwitBackupAddress']) {
+        const real = BitcoinCrypto[name];
+        BitcoinCrypto[name] = (network, ...rest) => {
+            window.__made.push([name, network]);
+            return real(network, ...rest);
+        };
+    }
+    const draw = BillGenerator.generateBillDataURL;
+    BillGenerator.generateBillDataURL = (...args) => {
+        window.__texts = [];
+        window.__bills.push([args[3], args[4], args[5]]);  // type, tweaked, network
+        return draw(...args);
+    };
+    const write = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, ...rest) {
+        window.__texts?.push({ text, font: this.font, left: x, right: x + this.measureText(text).width });
+        return write.call(this, text, x, ...rest);
+    };
+}"""
+BACKUP_KEY_BILL = ["generateSegwitBackupAddress", "testnet4"], ["segwit_backup", False, "testnet4"]
+
+
+def open_watched(page, site, regtest=False):
+    if regtest:  # offered only where the local server answers
+        page.route(f"**{HEALTH_PROBE}", lambda r: r.fulfill(json={"status": "ok"}))
+    with page.expect_response(lambda r: HEALTH_PROBE in r.url):
+        page.goto(f"{site.base}/")
+    if not regtest:
+        page.wait_for_selector('#networkSelect option[value="regtest"]', state="detached")
+    page.evaluate(WATCH_GENERATOR)
+
+
+def make(page, button="#generateBtn"):
+    """Press the button, wait for the bill, and return [key made, bill drawn]."""
+    page.wait_for_selector("#generateBtn:not([disabled])")
+    before = page.evaluate("() => window.__bills.length")
+    page.click(button)
+    page.wait_for_function("n => window.__bills.length === n + 1", arg=before)
+    page.wait_for_selector("#generateBtn:not([disabled])")
+    made, bills = page.evaluate("() => [window.__made, window.__bills]")
+    assert len(made) == len(bills) == before + 1, "another number of keys than of bills"
+    return made[-1], bills[-1]
+
+
+def details_of(page):
+    return dict(page.eval_on_selector_all("#walletDetails .detail-row", """rows => rows.map(r => [
+        r.querySelector('.label').textContent.trim(), r.querySelector('.value').textContent.trim()])"""))
+
+
+def test_choice_of_a_backup_key_after_every_switch(site):
+    """It exists for SegWit on a test network, and every switch of type or network clears it."""
+    def state(page):
+        return page.is_visible(CHOICE), page.is_checked(TICK)
+
+    with site.page() as page:
+        open_watched(page, site, regtest=True)
+        assert state(page) == (False, False), "offered for mainnet"
+        switches = {"mainnet": lambda: page.select_option("#networkSelect", "mainnet"),
+                    "testnet4": lambda: page.select_option("#networkSelect", "testnet4"),
+                    "regtest": lambda: page.select_option("#networkSelect", "regtest"),
+                    "segwit": lambda: page.click("#optSegwit"), "taproot": lambda: page.click("#optTaproot")}
+        for network in ("testnet4", "regtest"):
+            for name, switch in switches.items():
+                if name in (network, "segwit"):
+                    continue  # no switch
+                page.click("#optSegwit")
+                switches[network]()
+                assert state(page)[0], f"not offered for {network}"
+                page.uncheck(TICK)
+                page.check(TICK)
+                switch()
+                assert state(page) == (name in ("testnet4", "regtest"), False), f"{network}, then {name}"
+                # Back again: still clear
+                page.click("#optSegwit")
+                switches[network]()
+                assert state(page) == (True, False), f"{network}, {name} and back"
+        # A click on the type that is chosen already is no switch.
+        page.check(TICK)
+        page.click("#optSegwit")
+        assert state(page) == (True, True)
+        # With Taproot its own choice is the only one.
+        page.click("#optTaproot")
+        assert page.is_visible("#backupOption") and not page.is_visible(CHOICE)
+
+    # Regtest disappears from the list when the local server does not answer.
+    with site.page() as page:
+        probes = []
+        page.route(f"**{HEALTH_PROBE}", lambda route: probes.append(route))
+        page.goto(f"{site.base}/", wait_until="domcontentloaded")
+        page.select_option("#networkSelect", "regtest")
+        page.check(TICK)
+        wait_until_held(page, probes)
+        probes[0].continue_()
+        page.wait_for_selector('#networkSelect option[value="regtest"]', state="detached")
+        assert page.input_value("#networkSelect") == "mainnet" and state(page) == (False, False)
+
+
+def test_no_backup_key_bill_for_mainnet(site):
+    refusal = "Generation failed: A SegWit bill with a separate backup key can only be made for a test network."
+    ordinary = ["generateSegwitAddress", "mainnet"], ["segwit", False, "mainnet"]
+    with site.page() as page:
+        open_watched(page, site)
+        # By the controls of the page: an ordinary bill
+        page.select_option("#networkSelect", "testnet4")
+        page.check(TICK)
+        page.select_option("#networkSelect", "mainnet")
+        assert make(page) == ordinary
+        assert details_of(page)["Address"].startswith("bc1q") and len(details_of(page)["Address"]) == 42
+        page.select_option("#networkSelect", "testnet4")
+        page.check(TICK)
+        assert make(page) == BACKUP_KEY_BILL
+        page.select_option("#networkSelect", "mainnet")
+        assert make(page, ".new-btn") == ordinary, "Generate Another"
+
+        # Past the controls: refused before a key is made
+        for name, force in (
+                ("box ticked by a script", "() => { document.querySelector('#segwitBackupCheckbox').checked = true; }"),
+                ("network without an event", """() => {
+                    document.querySelector('#segwitBackupCheckbox').checked = true;
+                    document.querySelector('#networkSelect').value = 'mainnet'; }"""),
+                ("with Taproot", """() => { selectType('taproot');
+                    document.querySelector('#networkSelect').value = 'testnet4';
+                    document.querySelector('#segwitBackupCheckbox').checked = true; }"""),
+                ("no network", """() => { selectType('segwit');
+                    document.querySelector('#networkSelect').value = '';
+                    document.querySelector('#segwitBackupCheckbox').checked = true; }""")):
+            page.evaluate(force)
+            made = page.evaluate("() => window.__made.length")
+            page.wait_for_selector("#generateBtn:not([disabled])")
+            expect_alert(site, page, lambda: page.click("#generateBtn"), refusal)
+            assert page.evaluate("() => window.__made.length") == made, f"{name}: a key was made"
+            page.wait_for_selector("#generateBtn:not([disabled])")
+
+
+def test_backup_key_bill_follows_the_choices_at_the_click(site):
+    """Everything is switched while the bill picture still loads."""
+    with site.page() as page:
+        held = []
+        page.route(PICTURE, lambda route: held.append(route))
+        with page.expect_response(lambda r: HEALTH_PROBE in r.url):
+            page.goto(f"{site.base}/", wait_until="domcontentloaded")
+        page.evaluate(WATCH_GENERATOR)
+        page.select_option("#networkSelect", "testnet4")
+        page.check(TICK)
+        page.click("#generateBtn")
+        page.select_option("#networkSelect", "mainnet")
+        page.click("#optTaproot")
+        assert_waiting(page)
+        wait_until_held(page, held)
+        held[0].continue_()
+        page.wait_for_selector("#results.visible")
+        assert page.evaluate("() => [window.__made, window.__bills]") == [[v] for v in BACKUP_KEY_BILL]
+        assert len(details_of(page)["Address"]) == 62
+        assert_backup_buttons(page, BACKUP_KEY)
+
+
+def test_backup_key_bill_and_its_file(site):
+    with site.page() as page, tempfile.TemporaryDirectory() as folder:
+        asked = []
+        page.on("request", lambda r: asked.append(f"{r.url} {r.post_data or ''}"))
+        open_watched(page, site)
+        page.select_option("#networkSelect", "testnet4")
+        page.check(TICK)
+        secrets, addresses = [], []
+        for button in ("#generateBtn", ".new-btn"):  # the choice stays for another one
+            assert make(page, button) == BACKUP_KEY_BILL
+            assert_backup_buttons(page, BACKUP_KEY)
+            rows = details_of(page)
+            assert list(rows) == ["Address", "Address Type", "Private Key (WIF) — ON BILL", "Private Key (Hex)"]
+            assert rows["Address Type"] == "SegWit (backup key)"
+
+            paths = [save(page, BACKUP_KEY, folder) for _copy in range(2)]
+            start = f"segwit_backup_key_{rows['Address'][:12]}"
+            assert [p.name for p in paths] == [f"{start}.json", f"{start}_2.json"]
+            assert paths[0].read_bytes() == paths[1].read_bytes()
+            file = json.loads(paths[0].read_text())
+            # What the code of the site computes from the key on the bill alone
+            right = page.evaluate("""wif => {
+                const C = BitcoinCrypto;
+                const d = C.deriveSegwitBackupFromBillKey(C.segwitBackupKeyFromWif(wif, 'testnet4'), 'testnet4');
+                return C.buildSegwitBackupFile(d.backupPrivkey, d.billPubkey, 'testnet4');
+            }""", rows["Private Key (WIF) — ON BILL"])
+            same = file == right and list(file) == list(right) and file["address"] == rows["Address"]
+            assert same, "the file does not belong to the key on the bill"
+            bill_keys = [rows["Private Key (WIF) — ON BILL"], rows["Private Key (Hex)"]]
+            clean = not any(key in paths[0].read_text() for key in bill_keys)
+            assert clean, "the backup file holds the key of the bill"
+            backup_keys = [file["segwit_backup_private_key_wif"],
+                           wif_to_private_key(file["segwit_backup_private_key_wif"])["private_key"].hex()]
+            hidden = not any(key in page.content() for key in backup_keys)
+            assert hidden, "the page shows the backup key"
+            secrets += bill_keys + backup_keys
+            addresses.append(rows["Address"])
+        assert len(set(addresses)) == 2
+
+        # Another kind after it: nothing is left, on the page or in its files.
+        for prepare, button in (
+                (lambda: page.uncheck(TICK), SEGWIT_BACKUP), (lambda: page.click("#optTaproot"), None),
+                (lambda: page.check("#backupCheckbox"), TAPROOT_BACKUP)):
+            prepare()
+            made, bill = make(page)
+            assert made[0] != "generateSegwitBackupAddress" and bill[0] != "segwit_backup"
+            assert_backup_buttons(page, button)
+            kept = page.evaluate("() => JSON.stringify(currentWallet)") + page.content()
+            if button:
+                kept += save(page, button, folder).read_text()
+            clean = not any(old in kept for old in secrets + addresses) and "backup_file" not in kept.split("<")[0]
+            assert clean, "something of the bill before is left"
+            assert "(backup key)" not in "".join(details_of(page).values())
+            page.evaluate("() => downloadSegwitBackup()")  # must do nothing for another kind
+        page.wait_for_load_state("networkidle")
+        assert len(list(pathlib.Path(folder).iterdir())) == 6, "another number of files"
+        leaked = any(secret in a for secret in secrets for a in asked)
+        assert not leaked, "a request holds a key"
+        assert not site.mempool, "the generator asked mempool.space for something"
+        for secret in secrets:
+            site.assert_never_sent(secret)
+
+
+def test_texts_on_every_kind_of_bill(site):
+    """Only the new kind says what it is. Its address fits in the white band, its key is unchanged."""
+    note = ["SegWit (backup key)", "Use the link: other wallets will show 0."]
+    with site.page() as page:
+        open_watched(page, site)
+        page.select_option("#networkSelect", "testnet4")
+        for kind, prepare in (("segwit", lambda: None), ("segwit_backup", lambda: page.check(TICK)),
+                              ("taproot", lambda: page.click("#optTaproot")),
+                              ("tweaked", lambda: page.check("#backupCheckbox"))):
+            prepare()
+            make(page)
+            rows, drawn = details_of(page), page.evaluate("() => window.__texts")
+            wif = next(v for k, v in rows.items() if k.endswith("ON BILL"))
+            tweaked = kind == "tweaked"
+            expected = (["VIRES IN NUMERIS", None] + ["(tweaked)"] * tweaked + note * (kind == "segwit_backup")
+                        + [wif] + [" (tweaked)"] * tweaked + [rows["Address"], None])
+            texts = [d["text"] for d in drawn]
+            same = len(texts) == len(expected) and all(e in (None, t) for e, t in zip(expected, texts))
+            assert same, f"{kind}: other texts on the bill"
+            address = drawn[-2]
+            assert 348 <= address["left"] and address["right"] <= 1149, f"{kind}: the address is too wide"
+            assert ("Arial Narrow" in address["font"]) == (kind != "segwit"), f"{kind}: lettering of the address"
+
+
 PICTURE = "**/assets/bill_template.png"
 NO_PICTURE = ("Generation failed: The bill picture could not be loaded, so no wallet was made. "
               "Check your connection and try again.")
@@ -1491,6 +1743,11 @@ TESTS = [
     test_wrong_kind_of_key_is_refused,
     test_backup_file_takes_the_coins_back,
     test_changed_backup_file_is_refused,
+    test_choice_of_a_backup_key_after_every_switch,
+    test_no_backup_key_bill_for_mainnet,
+    test_backup_key_bill_follows_the_choices_at_the_click,
+    test_backup_key_bill_and_its_file,
+    test_texts_on_every_kind_of_bill,
     test_early_click_waits_for_the_picture,
     test_double_click_makes_one_wallet,
     test_choices_changed_during_the_wait,

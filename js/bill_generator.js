@@ -30,6 +30,18 @@ const BANNER_TEXT_COLOR  = 'rgb(0, 161, 210)';
 const BANNER_LEFT_BOX   = { x1: 1082, y1: 305, x2: 1225, y2: 339 };
 const BANNER_RIGHT_BOX  = { x1: 1326, y1: 305, x2: 1425, y2: 339 };
 
+// Printed only on a SegWit bill with a separate backup key. The sweep page asks for the first
+// line in exactly these words. Everything about its look is here.
+const SEGWIT_BACKUP_NOTE = {
+    box: { x1: 1400, y1: 408, x2: 1808, y2: 468 },  // below "SPEND & WITHDRAW PRIVATE KEY"
+    color: 'rgb(30, 30, 30)',
+    fontFamily: 'Arial, Helvetica, sans-serif',
+    lines: [
+        { text: 'SegWit (backup key)', style: 'bold', size: 24 },
+        { text: 'Use the link: other wallets will show 0.', style: '', size: 20 },
+    ],
+};
+
 
 // ============================================================
 // Font helpers
@@ -93,7 +105,7 @@ function _addressQrText(address) {
  * @param {HTMLImageElement} templateImg - Pre-loaded bill template image
  * @param {string} address - Bitcoin address (bc1q... or bc1p...)
  * @param {string} privateKeyWif - WIF-encoded private key
- * @param {string} addressType - "segwit" or "taproot"
+ * @param {string} addressType - "segwit", "taproot" or "segwit_backup"
  * @param {boolean} isTweaked - If true, add "(tweaked)" labels
  * @param {string} network - "mainnet", "testnet4", or "regtest"
  */
@@ -200,6 +212,21 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
     }
 
     // ------------------------------------------------------------------
+    // 2c. The kind of bill, for a SegWit bill with a separate backup key
+    // ------------------------------------------------------------------
+    if (addressType === 'segwit_backup') {
+        const { box, color, fontFamily, lines } = SEGWIT_BACKUP_NOTE;
+        const lineH = (box.y2 - box.y1) / lines.length;
+        ctx.fillStyle = color;
+        lines.forEach(({ text, style, size }, i) => {
+            const fit = _fitFontToBox(ctx, text, box.x2 - box.x1, lineH, size, fontFamily);
+            ctx.font = `${style} ${fit.size}px ${fontFamily}`.trim();
+            const textX = box.x2 - ctx.measureText(text).width;
+            ctx.fillText(text, textX, box.y1 + i * lineH + (lineH + fit.size * 0.8) / 2);
+        });
+    }
+
+    // ------------------------------------------------------------------
     // 3. Private key text — orange strip above the dollar box and QR
     // ------------------------------------------------------------------
     {
@@ -242,14 +269,14 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
 
     // ------------------------------------------------------------------
     // 4. Address text — bottom white band (801×58)
-    //    Use condensed font for Taproot (longer addresses)
+    //    Use condensed font for the longer addresses, of 62 characters and more
     // ------------------------------------------------------------------
     {
         const { x1, y1, x2, y2 } = ADDRESS_TEXT_BOX;
         const tw = x2 - x1;
         const th = y2 - y1;
-        // Use condensed for taproot, regular mono for segwit
-        const addrFontFamily = addressType === 'taproot'
+        // Use condensed for taproot and segwit_backup, regular mono for segwit
+        const addrFontFamily = addressType === 'taproot' || addressType === 'segwit_backup'
             ? '"Arial Narrow", "Helvetica Neue", Arial, sans-serif'
             : '"Courier New", monospace';
         const fit = _fitFontToBox(ctx, address, tw, th, 36, addrFontFamily);
@@ -332,7 +359,7 @@ function buildSweepQrContent(privateKeyWif, network, addressType, isTweaked, swe
  * @param {HTMLImageElement} templateImg - Pre-loaded bill template image
  * @param {string} address - Bitcoin address
  * @param {string} privateKeyWif - WIF-encoded private key
- * @param {string} addressType - "segwit" or "taproot"
+ * @param {string} addressType - "segwit", "taproot" or "segwit_backup"
  * @param {boolean} isTweaked - If true, add "(tweaked)" labels
  * @param {string} network - "mainnet", "testnet4", or "regtest"
  * @returns {string} Data URL of the bill image (PNG)
