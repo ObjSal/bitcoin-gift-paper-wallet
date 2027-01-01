@@ -871,7 +871,7 @@ def test_typed_key_offers_the_other_address(site):
 
 
 BOTH_EMPTY = ("No coins at this address, and none at the second address of this key. Check that the network "
-              'is right. If the coins were only just sent, wait a minute, then press "Check Balance" again.')
+              'is right. If the coins were only just sent, wait a minute, then check again.')
 
 
 def test_second_address_without_coins_changes_nothing(site):
@@ -1038,7 +1038,7 @@ def test_answers_in_the_wrong_order(site):
                 assert len(site.problems) == 1 and first in site.problems.pop()
             same = page.evaluate("() => window.__before === JSON.stringify(state)")
             assert same, "a late answer for the first address changed the bill"
-            assert page.text_content("#errorBox").startswith("No UTXOs found") and not page.is_visible("#errorBox")
+            assert page.text_content("#errorBox").startswith("No coins found") and not page.is_visible("#errorBox")
             finish(page, "#btnSweep")
             assert_backup_key_spend(site, page, bill, "bill", ADDRESS_1, UTXO_SATS * 99 // 10_000)
 
