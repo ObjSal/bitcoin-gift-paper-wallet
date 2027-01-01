@@ -140,7 +140,7 @@ Workflow: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 |-----|----------------|
 | **Unit & MCP** | In-browser JS crypto suite (via Playwright runner), Python crypto tests, QR codes read back, server security tests, MCP server tests |
 | **GitHub Pages static** | Serves the site under `/bitcoin-gift-paper-wallet/` with **no Python backend**, mocks `mempool.space`, and checks the generate, sweep and recover flows through signing and a mocked broadcast, plus the live-site security fixes (key only in the QR fragment, legacy `?wif=` cleanup, CSP) |
-| **Regtest** | Installs a verified Bitcoin Core release, then runs the spending, Playwright UI, bill rescue, and MCP E2E suites |
+| **Regtest** | Installs a verified Bitcoin Core release, then runs the spending, SegWit backup key, Playwright UI, bill rescue, and MCP E2E suites |
 | **Windows file opener** | Opens a bill through the Node MCP server on Windows and checks that shell characters in its name are not run as commands |
 | **All checks passed** | Gate job that only succeeds when every job above is green |
 
@@ -173,6 +173,9 @@ python3 tests/test_pages_static.py
 
 # Regtest on-chain spending tests (requires Bitcoin Core)
 python3 tests/test_regtest_spending.py
+
+# SegWit bill with a separate backup key: format and spending (requires Bitcoin Core, Node)
+python3 tests/test_segwit_backup_key.py
 
 # Playwright browser UI test (requires Bitcoin Core + Playwright)
 pip install playwright && playwright install chromium
@@ -356,11 +359,12 @@ tests/
     test_bitcoin.py                 # Python crypto unit tests
     test_qr_codes.py                # QR codes read back, bills included
     qr_reader.py                    # The reader: runs vendor/jsQR.js in Node
-    fixtures/                       # QR digests made with the qrcode package, and their script
+    fixtures/                       # QR digests and their script, frozen vectors of the SegWit backup key
     vendor/                         # jsQR 1.4.0 (Apache-2.0), used by tests only
     test_server_security.py         # Local server bind/CORS/CSP checks
     test_pages_static.py            # GitHub Pages static-site simulation
     test_regtest_spending.py        # On-chain spending tests
+    test_segwit_backup_key.py       # SegWit bill with a separate backup key (regtest; no page uses it yet)
     test_ui_playwright.py           # Playwright browser UI test (regtest)
     test_broken_bill_rescue.py      # Rescue steps of docs/broken_private_key_qr.md (regtest)
     test_ui_playwright_testnet4.py  # Testnet4 Playwright test (manual / not in CI)

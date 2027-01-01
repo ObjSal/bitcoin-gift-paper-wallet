@@ -2,7 +2,7 @@
 /**
  * CSPRNG binding tests for JavaScript key generation.
  *
- * Verifies that public generate* entry points (SegWit, Taproot, Taproot+backup)
+ * Verifies that public generate* entry points (SegWit, Taproot, Taproot+backup, SegWit+backup)
  * consume exactly 32 bytes from crypto.getRandomValues and that the finished
  * private key (including after WIF round-trip) equals those bytes unchanged.
  * Also checks rejection sampling and fail-closed behavior when the CSPRNG is
@@ -23,6 +23,7 @@ const {
     N,
     generateSegwitAddress,
     generateTaprootAddress,
+    generateSegwitBackupAddress,
     wifToPrivateKey,
     hexToBytes,
     bytesToHex,
@@ -64,7 +65,7 @@ function assertInRange(sample, label) {
 assertInRange(DISTINCTIVE_1, 'DISTINCTIVE_1');
 assertInRange(DISTINCTIVE_2, 'DISTINCTIVE_2');
 
-const EXPECTED_CHECKS = 14;
+const EXPECTED_CHECKS = 16;
 
 let passed = 0;
 let failed = 0;
@@ -130,6 +131,18 @@ function testSegwitUsesExactCsprngBytes() {
         wallet.private_key_hex === bytesToHex(DISTINCTIVE_1),
         'segwit: private_key_hex == CSPRNG sample',
         `got ${wallet.private_key_hex}`
+    );
+}
+
+function testSegwitBackupUsesExactCsprngBytes() {
+    const { result: wallet, calls } = withQueuedCsprng([DISTINCTIVE_1], () =>
+        generateSegwitBackupAddress('mainnet')
+    );
+    const raw = wifRaw(wallet.private_key_wif);
+    assertTrue(calls.length === 1 && calls[0] === 32, 'segwit+backup: one CSPRNG request of 32 bytes', `calls=${JSON.stringify(calls)}`);
+    assertTrue(
+        bytesEq(raw, DISTINCTIVE_1) && wallet.private_key_hex === bytesToHex(DISTINCTIVE_1),
+        'segwit+backup: private key == 32-byte CSPRNG sample (WIF round-trip)'
     );
 }
 
@@ -248,6 +261,7 @@ function testFailClosedWhenMissing() {
 function main() {
     console.log('=== CSPRNG binding (JS generate*) ===');
     testSegwitUsesExactCsprngBytes();
+    testSegwitBackupUsesExactCsprngBytes();
     testTaprootUsesExactCsprngBytes();
     testTaprootBackupUsesExactCsprngBytes();
     testRejectionSampling();
