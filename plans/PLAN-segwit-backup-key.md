@@ -88,7 +88,7 @@ the look by the two design agents.
   rejected.
 - The fee rate that is paid is the one that was chosen, for both keys.
 - The transaction shows which key was used, and the test reads it there.
-- Old links of all three types and the three present kinds of bill give byte for byte the same results as before.
+- Old links of all three types, links without a type, and the three present kinds of bill give byte for byte the same results as before.
 - No request carries a key. Every new test fails without the change.
 
 **Done when** the owner has tried step 4, `python3 tests/run_all.py` and "All checks passed" are green, and the live pages have been looked at.
