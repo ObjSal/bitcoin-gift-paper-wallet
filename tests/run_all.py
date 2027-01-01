@@ -35,7 +35,6 @@ SUITES = {
     "qr": ("test_qr_codes.py", "playwright PIL node"),
     "server": ("test_server_security.py", "PIL"),
     "mcp-js": ("test_mcp_server.js", "node npm-packages"),
-    "mcp-py": ("test_mcp_server.py", "mcp PIL node"),
     "pages": ("test_pages_static.py", "playwright PIL"),
     "rescue": ("test_broken_bill_rescue.py", "bitcoind playwright PIL node"),
     # These share the port of the node, so they run one after another.

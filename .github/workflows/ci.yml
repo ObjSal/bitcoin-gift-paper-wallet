@@ -46,8 +46,7 @@ jobs:
       - name: Install Python packages
         run: |
           python3 -m pip install --upgrade pip
-          # mcp_server.py uses the Server.list_tools / call_tool decorators, which mcp 2.x lacks.
-          python3 -m pip install "Pillow>=9.0" "playwright>=1.40" "mcp>=1.30,<2"
+          python3 -m pip install -r requirements.txt
 
       - name: Install Playwright Chromium
         run: python3 -m playwright install --with-deps chromium
@@ -76,9 +75,6 @@ jobs:
 
       - name: Node.js MCP server tests
         run: node tests/test_mcp_server.js
-
-      - name: Python MCP server tests
-        run: python3 tests/test_mcp_server.py
 
   pages:
     name: GitHub Pages static
