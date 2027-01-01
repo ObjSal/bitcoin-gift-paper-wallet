@@ -21,11 +21,14 @@ const { Client }               = require(path.join(SDK_ROOT, 'client', 'index.js
 const { StdioClientTransport } = require(path.join(SDK_ROOT, 'client', 'stdio.js'));
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
+const { createCanvas, loadImage } = require(
+    path.join(PROJECT_ROOT, 'mcp', 'node_modules', '@napi-rs', 'canvas'));
+const jsQR = require(path.join(__dirname, 'vendor', 'jsQR.js'));
 const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
 const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 19;
+const EXPECTED_TESTS = 20;
 
 const MANIFEST_PATH = path.join(PROJECT_ROOT, 'mcp', 'manifest.json');
 const MANIFEST_VERSION = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')).version;
@@ -52,6 +55,19 @@ function callToolJSON(client, name, args) {
         assert(r.content && r.content.length > 0, 'Empty content');
         return JSON.parse(r.content[0].text);
     });
+}
+
+// The text of the QR code in a part of a bill, or null. Enlarged too: small codes are hard to read.
+async function readBillCode(file, x, y, w, h) {
+    const bill = await loadImage(file);
+    for (const scale of [1, 2, 3]) {
+        const ctx = createCanvas(w * scale, h * scale).getContext('2d');
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(bill, x, y, w, h, 0, 0, w * scale, h * scale);
+        const found = jsQR(ctx.getImageData(0, 0, w * scale, h * scale).data, w * scale, h * scale);
+        if (found) return found.data;
+    }
+    return null;
 }
 
 async function main() {
@@ -323,6 +339,26 @@ async function main() {
         }
         pass('open_wallet_app (all 3 pages)');
     } catch (e) { fail('open_wallet_app', e.message); }
+
+    // ── test_bill_qr_codes ───────────────────────────────────────────────
+    try {
+        for (const [tool, type, backup_key] of [['generate_segwit_wallet', 'segwit'],
+            ['generate_taproot_wallet', 'taproot', false],
+            ['generate_taproot_wallet', 'taproot_tweaked', true]]) {
+            const r = await callToolJSON(client, tool, {
+                network: 'mainnet', open_preview: false, ...(backup_key !== undefined && { backup_key }),
+            });
+            generatedFiles.push(r.bill_image, r.metadata_json);
+            const url = 'https://byteapps.com/bitcoin-gift-paper-wallet/sweep.html#' +
+                new URLSearchParams({ wif: r.private_key_wif, network: 'mainnet', type });
+            // The boxes of js/bill_generator.js. A message never shows the key.
+            assert(await readBillCode(r.bill_image, 35, 469, 284, 283) === r.address.toUpperCase(),
+                `${type}: the address code is not readable or has another text`);
+            assert(await readBillCode(r.bill_image, 1525, 40, 283, 284) === url,
+                `${type}: the private key code is not readable or has another text`);
+        }
+        pass('bill QR codes read back (3 types)');
+    } catch (e) { fail('bill QR codes', e.message); }
 
     // ── test_address_uniqueness ──────────────────────────────────────────
     try {

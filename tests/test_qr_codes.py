@@ -222,6 +222,33 @@ def test_the_text_is_never_changed(page, _base):
         assert not changed, f"{name}: texts number {changed} came back changed"
 
 
+def test_text_that_is_not_ascii(page, _base):
+    """Its length is that of the UTF-8 bytes: in the length field and for the version."""
+    texts = [("10 accents", "é" * 10, 2), ("accents and ASCII", "Señor, 1 café", 2),
+             ("bitcoin signs and ASCII", "₿1 for you, ₿2 for me", 2), ("one emoji", "🎁", 1),
+             ("version 1, full", "é" * 7, 1), ("one byte more", "é" * 7 + "a", 2),
+             ("version 9, full", "é" * 90, 9), ("version 10, longer length field", "é" * 91, 10),
+             ("version 20, full", "é" * 333, 20)]
+    js = js_codes(page, [[text, qr.EC_M] for _, text, _ in texts])
+    problems = []
+    for (name, text, version), (js_matrix, js_picture) in zip(texts, js):
+        matrix = python_matrix(text, qr.EC_M)
+        picture = matrix and qr.qr_to_image(matrix, module_size=4)
+        for language, m, drawn in (("JavaScript", js_matrix, js_picture), ("Python", matrix, picture)):
+            if m is None or len(m) != version * 4 + 17:
+                problems.append(f"{language}, {name}: not version {version}")
+            if drawn is None or read_qr_code(drawn) != text:
+                problems.append(f"{language}, {name}: not read back")
+        if js_matrix != matrix:
+            problems.append(f"{name}: JavaScript and Python differ")
+    too_long = "é" * 334  # 668 bytes, 666 fit
+    if js_codes(page, [[too_long, qr.EC_M]])[0][0] is not None:
+        problems.append("JavaScript: a text that is too long was drawn")
+    if python_matrix(too_long, qr.EC_M) is not None:
+        problems.append("Python: a text that is too long was drawn")
+    assert not problems, "\n".join(problems)
+
+
 # ── Finished bills ───────────────────────────────────────────────────────────
 
 def bill_problems(bill, address_text, private_text):
@@ -267,7 +294,9 @@ def test_python_bills_give_back_key_and_address(_page, _base):
 
 def test_js_bills_give_back_url_and_address(page, base):
     problems = []
-    for network in ("mainnet", "testnet4"):
+    # The page offers regtest only when our own server answers; the keys still come from the page.
+    page.route(f"{base}/api/health", lambda route: route.fulfill(json={"status": "ok"}))
+    for network in ("mainnet", "testnet4", "regtest"):
         for kind in ("segwit", "taproot", "tweaked"):
             page.goto(f"{base}/index.html")
             page.click("#optSegwit" if kind == "segwit" else "#optTaproot")
@@ -281,7 +310,9 @@ def test_js_bills_give_back_url_and_address(page, base):
             rows = dict(page.eval_on_selector_all("#walletDetails .detail-row", """rows => rows.map(
                 r => ['.label', '.value'].map(s => r.querySelector(s).textContent.trim()))"""))
             wif = next(v for k, v in rows.items() if k.endswith("(WIF) \u2014 ON BILL"))
-            address = next(v for k, v in rows.items() if v.startswith(("bc1", "tb1")))
+            address = next(v for k, v in rows.items() if v.startswith(("bc1", "tb1", "bcrt1")))
+            prefix = {"mainnet": "bc1", "testnet4": "tb1", "regtest": "bcrt1"}[network]
+            assert address.startswith(prefix), f"{network} {kind}: an address of another network"
             url = f"{base}/sweep.html#" + urlencode({
                 "wif": wif, "network": network,
                 "type": "taproot_tweaked" if kind == "tweaked" else kind})

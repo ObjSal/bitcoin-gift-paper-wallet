@@ -183,8 +183,11 @@ def _choose_version(data_len, mode, ec_level):
     raise ValueError(f"Data too long for QR code (need {bytes_needed} bytes, max version 20)")
 
 
-def _encode_data(text, mode, version, ec_level):
-    """Encode text data into QR code data codewords."""
+def _encode_data(data, mode, version, ec_level):
+    """Encode data into QR code data codewords.
+
+    data: the UTF-8 bytes in byte mode, the text itself in alphanumeric mode.
+    """
     bits = []
 
     def add_bits(val, length):
@@ -199,18 +202,18 @@ def _encode_data(text, mode, version, ec_level):
         cc_bits = {MODE_NUMERIC: 10, MODE_ALPHANUMERIC: 9, MODE_BYTE: 8}
     else:
         cc_bits = {MODE_NUMERIC: 12, MODE_ALPHANUMERIC: 11, MODE_BYTE: 16}
-    add_bits(len(text), cc_bits[mode])
+    add_bits(len(data), cc_bits[mode])
 
     # Data encoding
     if mode == MODE_BYTE:
-        for ch in text.encode('utf-8'):
-            add_bits(ch, 8)
+        for byte in data:
+            add_bits(byte, 8)
     elif mode == MODE_ALPHANUMERIC:
-        for i in range(0, len(text) - 1, 2):
-            val = ALPHANUMERIC_CHARS.index(text[i]) * 45 + ALPHANUMERIC_CHARS.index(text[i + 1])
+        for i in range(0, len(data) - 1, 2):
+            val = ALPHANUMERIC_CHARS.index(data[i]) * 45 + ALPHANUMERIC_CHARS.index(data[i + 1])
             add_bits(val, 11)
-        if len(text) % 2:
-            add_bits(ALPHANUMERIC_CHARS.index(text[-1]), 6)
+        if len(data) % 2:
+            add_bits(ALPHANUMERIC_CHARS.index(data[-1]), 6)
 
     # Terminator
     capacity = _max_data_capacity(version, ec_level) * 8
@@ -526,11 +529,14 @@ def generate_qr(text, ec_level=EC_M):
     else:
         mode = MODE_BYTE
 
+    # In byte mode every length counts UTF-8 bytes, not characters.
+    data = text.encode('utf-8') if mode == MODE_BYTE else text
+
     # Choose version
-    version = _choose_version(len(text), mode, ec_level)
+    version = _choose_version(len(data), mode, ec_level)
 
     # Encode data
-    data_codewords = _encode_data(text, mode, version, ec_level)
+    data_codewords = _encode_data(data, mode, version, ec_level)
 
     # Add error correction
     final_codewords = _add_ec_codewords(data_codewords, version, ec_level)
