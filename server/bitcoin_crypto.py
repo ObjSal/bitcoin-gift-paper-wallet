@@ -1508,6 +1508,49 @@ def compute_control_block(internal_pubkey_x, output_parity, merkle_path=None):
 
 
 # ============================================================
+# SegWit bill with a separate backup key (plans/PLAN-segwit-backup-key.md)
+# ============================================================
+
+SEGWIT_BACKUP_TYPE = "segwit_backup"
+
+
+def derive_segwit_backup_privkey(bill_privkey):
+    """Compute the backup private key from the bill's 32-byte private key."""
+    bill_int = int.from_bytes(bill_privkey, 'big')
+    if len(bill_privkey) != 32 or not 0 < bill_int < N:
+        raise ValueError("Invalid private key")
+    backup_privkey = hmac.new(
+        key=bill_privkey,
+        msg=b"bitcoin-gift-paper-wallet/segwit-backup/v1",
+        digestmod=hashlib.sha256,
+    ).digest()
+    backup_int = int.from_bytes(backup_privkey, 'big')
+    if not 0 < backup_int < N or backup_int == bill_int:
+        raise ValueError("This private key has no valid backup key")
+    return backup_privkey
+
+
+def build_segwit_backup_script(bill_pubkey, backup_pubkey):
+    """<bill key> CHECKSIG IFDUP NOTIF <backup key> CHECKSIG ENDIF"""
+    if len(bill_pubkey) != 33 or len(backup_pubkey) != 33 or bill_pubkey == backup_pubkey:
+        raise ValueError("Two different compressed public keys are needed")
+    op_checksig, op_ifdup, op_notif, op_endif = b'\xac', b'\x73', b'\x64', b'\x68'
+    return (b'\x21' + bill_pubkey + op_checksig + op_ifdup + op_notif
+            + b'\x21' + backup_pubkey + op_checksig + op_endif)
+
+
+def derive_segwit_backup_address(bill_pubkey, backup_pubkey, network="mainnet"):
+    """P2WSH address, witness script and scriptPubKey from the two compressed public keys."""
+    script = build_segwit_backup_script(bill_pubkey, backup_pubkey)
+    program = hashlib.sha256(script).digest()
+    return {
+        "address": bech32_encode(_network_hrp(network), 0, list(program), spec="bech32"),
+        "script": script,
+        "scriptpubkey": b'\x00\x20' + program,
+    }
+
+
+# ============================================================
 # Verification utilities
 # ============================================================
 

@@ -93,7 +93,6 @@ the look by the two design agents.
 
 **Done when** the owner has tried step 4, `python3 tests/run_all.py` and "All checks passed" are green, and the live pages have been looked at.
 
-## For the owner to decide
+## Decided
 
-1. Is this design right, above all computing the backup key from the bill's key?
-2. May step 1 begin?
+2027-01-01, the owner: the design is approved, and step 1 may begin. Real bitcoin (step 5) needs a separate yes.
