@@ -380,6 +380,178 @@ def test_hostile_txid_is_shown_as_text(site):
         assert page.locator("#resultBox img, #resultBox a").count() == 0
 
 
+PICTURE = "**/assets/bill_template.png"
+NO_PICTURE = ("Generation failed: The bill picture could not be loaded, so no wallet was made. "
+              "Check your connection and try again.")
+
+
+def open_generator(page, site, on_picture):
+    """Open the generator with the bill picture handled by on_picture; count the keys made."""
+    page.route(PICTURE, on_picture)
+    # The picture holds back the load event, so do not wait for it.
+    with page.expect_response(lambda r: HEALTH_PROBE in r.url):
+        page.goto(f"{site.base}/", wait_until="domcontentloaded")
+    page.evaluate("""() => {
+        window.__made = [];
+        window.__bills = [];
+        for (const name of ['generateSegwitAddress', 'generateTaprootAddress']) {
+            const original = BitcoinCrypto[name];
+            BitcoinCrypto[name] = (network, backup) => {
+                window.__made.push([name, network, !!backup]);
+                return original(network, backup);
+            };
+        }
+        const draw = BillGenerator.generateBillDataURL;
+        BillGenerator.generateBillDataURL = (...args) => {
+            window.__bills.push([args[3], args[4], args[5]]);  // type, tweaked, network
+            return draw(...args);
+        };
+    }""")
+
+
+def wait_until_held(page, held, count=1):
+    for _ in range(100):
+        if len(held) >= count:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"picture asked for {len(held)} times, expected {count}")
+
+
+def assert_waiting(page):
+    page.wait_for_timeout(200)
+    assert page.evaluate("() => window.__made") == [], "key made before the picture arrived"
+    assert page.is_disabled("#generateBtn"), "button not disabled during the wait"
+    assert not page.is_visible("#results")
+
+
+def assert_one_bill(page, made, bill):
+    page.wait_for_selector("#results.visible")
+    page.wait_for_selector("#generateBtn:not([disabled])")
+    assert page.evaluate("() => window.__made") == [made]
+    assert page.evaluate("() => window.__bills") == [bill]
+    assert page.evaluate("""() => {
+        const img = document.getElementById('billImage');
+        return img.src.startsWith('data:image') && img.decode().then(() => img.naturalWidth > 1000);
+    }"""), "no bill image"
+
+
+def expect_failure(site, page, act):
+    """Run act(); the page must report the missing picture, and make and show nothing."""
+    with page.expect_event("dialog"):
+        act()
+    page.wait_for_selector("#generateBtn:not([disabled])")
+    assert site.problems.count(f"alert: {NO_PICTURE}") == 1, "wrong message"
+    site.problems.remove(f"alert: {NO_PICTURE}")
+    assert page.evaluate("() => window.__made") == [], "key made without a picture"
+    assert not page.is_visible("#results")
+
+
+def test_early_click_waits_for_the_picture(site):
+    with site.page() as page:
+        held = []
+        open_generator(page, site, lambda route: held.append(route))
+        page.dblclick("#generateBtn")
+        assert_waiting(page)
+        wait_until_held(page, held)
+        held[0].continue_()
+        assert_one_bill(page, ["generateSegwitAddress", "mainnet", False],
+                        ["segwit", False, "mainnet"])
+
+
+def test_double_click_makes_one_wallet(site):
+    with site.page() as page:
+        open_generator(page, site, lambda route: route.continue_())
+        page.wait_for_load_state("load")
+        page.dblclick("#generateBtn")
+        assert_one_bill(page, ["generateSegwitAddress", "mainnet", False],
+                        ["segwit", False, "mainnet"])
+        page.click(".new-btn")
+        page.wait_for_function("() => window.__made.length === 2")
+
+
+def test_choices_changed_during_the_wait(site):
+    """The bill, the details and the recovery file all follow the choices at the click."""
+    with site.page() as page:
+        held = []
+        open_generator(page, site, lambda route: held.append(route))
+        page.click("#optTaproot")
+        page.check("#backupCheckbox")
+        page.select_option("#networkSelect", "testnet4")
+        page.click("#generateBtn")
+        page.click("#optSegwit")  # also clears the backup box
+        page.select_option("#networkSelect", "mainnet")
+        assert_waiting(page)
+        wait_until_held(page, held)
+        held[0].continue_()
+        assert_one_bill(page, ["generateTaprootAddress", "testnet4", True],
+                        ["taproot", True, "testnet4"])
+        address = page.inner_text("#walletDetails .detail-row:first-child .value").strip()
+        assert address.startswith("tb1p"), "address does not match the choices"
+        with page.expect_download() as download:
+            page.click("#downloadBackupBtn")
+        recovery = json.loads(pathlib.Path(download.value.path()).read_text())
+        assert recovery["network"] == "testnet4", "recovery file names another network"
+
+
+def test_network_option_removed_during_the_wait(site):
+    """Regtest clicked before the server probe ends: never silently a mainnet wallet."""
+    with site.page() as page:
+        probes, held = [], []
+        page.route(f"**{HEALTH_PROBE}", lambda route: probes.append(route))
+        page.route(PICTURE, lambda route: held.append(route))
+        page.goto(f"{site.base}/", wait_until="domcontentloaded")
+        page.select_option("#networkSelect", "regtest")
+        page.click("#generateBtn")
+        wait_until_held(page, probes)
+        probes[0].continue_()
+        page.wait_for_selector('#networkSelect option[value="regtest"]', state="detached")
+        wait_until_held(page, held)
+        held[0].continue_()
+        page.wait_for_selector("#results.visible")
+        address = page.inner_text("#walletDetails .detail-row:first-child .value").strip()
+        assert address.startswith("bcrt1q"), "wallet is for another network than was chosen"
+
+
+def test_failed_picture_makes_no_wallet(site):
+    with site.page() as page:
+        broken = [True]
+        open_generator(page, site, lambda route:
+                       route.fulfill(status=503) if broken[0] else route.continue_())
+        page.wait_for_load_state("load")
+        expect_failure(site, page, lambda: page.click("#generateBtn"))
+        # Chrome logs each failed load: the one with the page and the one by the click.
+        logged = [p for p in site.problems if p.startswith("console error at")
+                  and "/assets/bill_template.png: " in p and "503" in p]
+        assert len(logged) == 2, f"{len(logged)} failed loads, expected 2"
+        for problem in logged:
+            site.problems.remove(problem)
+
+        broken[0] = False
+        page.click("#generateBtn")
+        assert_one_bill(page, ["generateSegwitAddress", "mainnet", False],
+                        ["segwit", False, "mainnet"])
+
+
+def test_picture_that_never_arrives(site):
+    with site.page() as page:
+        held = []
+        page.clock.install()
+        open_generator(page, site, lambda route: held.append(route))
+        page.click("#generateBtn")
+        assert_waiting(page)
+        page.clock.fast_forward(25_000)
+        assert_waiting(page)
+        expect_failure(site, page, lambda: page.clock.fast_forward(5_000))
+
+        page.click("#generateBtn")
+        # Chrome may join the new load to the one still open, so release whatever it asked for.
+        page.wait_for_timeout(200)
+        for route in held:
+            route.continue_()
+        assert_one_bill(page, ["generateSegwitAddress", "mainnet", False],
+                        ["segwit", False, "mainnet"])
+
+
 TESTS = [
     test_every_page_loads_with_csp,
     test_donation_and_tip_destinations_use_byteapps_address,
@@ -390,6 +562,12 @@ TESTS = [
     test_empty_bill_reports_zero_balance,
     test_recover_with_backup_key,
     test_hostile_txid_is_shown_as_text,
+    test_early_click_waits_for_the_picture,
+    test_double_click_makes_one_wallet,
+    test_choices_changed_during_the_wait,
+    test_network_option_removed_during_the_wait,
+    test_failed_picture_makes_no_wallet,
+    test_picture_that_never_arrives,
 ]
 
 

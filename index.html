@@ -499,10 +499,42 @@
     <script>
         let currentType = 'segwit';
         let currentWallet = null;
-        let billTemplateImg = null;
         let serverMode = false;
+        let generating = false;
 
-        // Detect server and pre-load bill template
+        // The bill picture starts to load with the page. A failed load is forgotten,
+        // so the next call tries again.
+        const BILL_TEMPLATE_WAIT_MS = 30000;
+        let billTemplate = null;
+
+        function loadBillPicture() {
+            if (!billTemplate) {
+                const attempt = BillGenerator.loadBillTemplate('assets/bill_template.png');
+                billTemplate = attempt;
+                attempt.catch(() => { if (billTemplate === attempt) billTemplate = null; });
+            }
+            return billTemplate;
+        }
+
+        async function billPictureOrFail() {
+            const attempt = loadBillPicture();
+            let timer;
+            try {
+                return await Promise.race([attempt, new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error('timeout')), BILL_TEMPLATE_WAIT_MS);
+                })]);
+            } catch {
+                if (billTemplate === attempt) billTemplate = null;
+                throw new Error('The bill picture could not be loaded, so no wallet was made. ' +
+                                'Check your connection and try again.');
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+
+        loadBillPicture();
+
+        // Detect server
         (async function init() {
             // Detect server mode
             try {
@@ -520,13 +552,6 @@
                     if (a.href.includes('faucet')) a.style.display = 'none';
                 });
             }
-
-            // Pre-load bill template
-            try {
-                billTemplateImg = await BillGenerator.loadBillTemplate('assets/bill_template.png');
-            } catch (e) {
-                console.warn('Bill template not loaded:', e.message);
-            }
         })();
 
         function selectType(type) {
@@ -541,17 +566,25 @@
         }
 
         async function generateWallet() {
+            if (generating) return;
+            generating = true;
             const btn = document.getElementById('generateBtn');
             btn.classList.add('loading');
             btn.disabled = true;
 
+            // The choices as they were at the click: the page can change during the wait below.
+            const addressType = currentType;
             const backup = document.getElementById('backupCheckbox').checked;
             const network = document.getElementById('networkSelect').value;
+            let holdMs = 0;
 
             try {
+                // No key is made before the bill can be drawn.
+                const billTemplateImg = await billPictureOrFail();
+
                 // Generate wallet client-side using JS crypto
                 let wallet;
-                if (currentType === 'segwit') {
+                if (addressType === 'segwit') {
                     const sw = BitcoinCrypto.generateSegwitAddress(network);
                     wallet = {
                         type: 'segwit_p2wpkh',
@@ -599,22 +632,22 @@
                 wallet.bill_wif = billWif;
 
                 // Generate bill image client-side
-                let billImageDataUrl = '';
-                if (billTemplateImg) {
-                    const addressType = currentType;
-                    billImageDataUrl = BillGenerator.generateBillDataURL(
-                        billTemplateImg, wallet.address, billWif, addressType, isTweaked, network
-                    );
-                }
+                const billImageDataUrl = BillGenerator.generateBillDataURL(
+                    billTemplateImg, wallet.address, billWif, addressType, isTweaked, network
+                );
 
-                currentWallet = { wallet, bill_image: billImageDataUrl, is_tweaked: isTweaked };
+                currentWallet = { wallet, network, bill_image: billImageDataUrl, is_tweaked: isTweaked };
                 displayResults(currentWallet);
+                holdMs = 500;  // the second click of a double-click makes no second wallet
 
             } catch (err) {
                 alert('Generation failed: ' + err.message);
             } finally {
-                btn.classList.remove('loading');
-                btn.disabled = false;
+                setTimeout(() => {
+                    generating = false;
+                    btn.classList.remove('loading');
+                    btn.disabled = false;
+                }, holdMs);
             }
         }
 
@@ -701,7 +734,7 @@
             const wallet = currentWallet.wallet;
             if (!wallet.has_backup) return;
 
-            const network = document.getElementById('networkSelect').value;
+            const network = currentWallet.network;
             const recovery = {
                 backup_private_key_wif: wallet.backup_private_key_wif,
                 internal_pubkey_hex: wallet.internal_pubkey_hex,
