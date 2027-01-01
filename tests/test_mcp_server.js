@@ -26,7 +26,13 @@ const { createCanvas, loadImage } = require(
     path.join(PROJECT_ROOT, 'mcp', 'node_modules', '@napi-rs', 'canvas'));
 const BitcoinCrypto = require(path.join(PROJECT_ROOT, 'js', 'bitcoin_crypto.js'));
 const jsQR = require(path.join(__dirname, 'vendor', 'jsQR.js'));
-const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
+// MCP_BUNDLE_DIR: test an unpacked .mcpb instead. It saves bills in the home folder, so that gets an empty one.
+const BUNDLE_DIR   = process.env.MCP_BUNDLE_DIR;
+const SERVER_PATH  = BUNDLE_DIR ? path.resolve(BUNDLE_DIR, 'server', 'index.js')
+    : path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
+if (BUNDLE_DIR) {
+    process.env.HOME = process.env.USERPROFILE = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpb-home-'));
+}
 const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
@@ -86,7 +92,8 @@ function addressOpenedBy(wif, type) {
 // ── Bill names ───────────────────────────────────────────────────────────────
 // These servers name every bill after one second in 2001, so names must collide.
 
-const BILLS_DIR   = path.join(PROJECT_ROOT, 'generated-bills');
+const BILLS_DIR   = BUNDLE_DIR ? path.join(os.homedir(), 'bitcoin-gift-wallet', 'generated-bills')
+    : path.join(PROJECT_ROOT, 'generated-bills');
 const FIXED_CLOCK = path.join(__dirname, 'mocks', 'fixed_clock.js');
 const FIXED_TIME  = '2001-02-03T04-05-06';
 

@@ -152,9 +152,22 @@ cd mcp
 ./build.sh
 ```
 
-This creates `mcp/dist/bitcoin-gift-wallet-v<version>.mcpb` (version from `manifest.json`) — a self-contained bundle with all JS modules, assets, and Node.js dependencies. Upload to GitHub Releases for distribution.
+This creates `mcp/dist/bitcoin-gift-wallet-v<version>.mcpb` (version from `manifest.json`) — a self-contained bundle with all JS modules, assets, and Node.js dependencies.
 
 The bundle is built using `@anthropic-ai/mcpb`. In bundle mode, generated bills are saved to `~/bitcoin-gift-wallet/generated-bills/`.
+
+### Releasing
+
+GitHub builds the released bundle, in two steps. Each one is a pull request.
+
+1. **Draft**: raise the version in `mcp/manifest.json`, `mcp/package.json` and `mcp/package-lock.json`, and write
+   `mcp/release-notes/<version>.md`. After the merge, `release.yml` builds the bundle, compares every file in it with this
+   repository, runs the MCP tests with it, and makes a draft release. An existing release is never changed; to build a draft again,
+   delete it and start the workflow "Release draft" by hand.
+2. **Publish**, only after the owner approved the draft: put `<version> <SHA-256 of the bundle>` into `mcp/approved-release`, in a pull
+   request with nothing else. The checksum is in the "Release draft" run on `main` that made the draft; do not take it from the draft,
+   whose file could have been replaced. After the merge, `release-publish.yml` publishes the draft if it holds exactly that file. The
+   owner can also press "Publish release" on the draft. GitHub does not know who approved: whoever can merge to `main` can publish.
 
 ---
 

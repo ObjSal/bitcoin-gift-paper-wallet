@@ -1,0 +1,177 @@
+# Makes a draft release of the Claude Desktop tool when main gets a new version in mcp/manifest.json.
+# The draft is not public. Once the owner approved it, release-publish.yml publishes it.
+name: Release draft
+
+on:
+  push:
+    branches: [main]
+    paths: [mcp/manifest.json, "mcp/release-notes/**"]
+  # The same build and tests, without a draft, when a pull request changes how the bundle is made.
+  pull_request:
+    branches: [main]
+    paths:
+      - mcp/manifest.json
+      - "mcp/release-notes/**"
+      - mcp/build.sh
+      - mcp/check_bundle.js
+      - mcp/platform_packages.js
+      - "mcp/packer/**"
+      - mcp/package.json
+      - mcp/package-lock.json
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+env:
+  BITCOIN_CORE_VERSION: "28.1"
+  BITCOIN_CORE_SHA256: "07f77afd326639145b9ba9562912b2ad2ccec47b8a305bd075b4f4cb127b7ed7" # as in ci.yml
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  build:
+    name: Build the bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Build
+        id: build
+        run: |
+          version="$(node -p "require('./mcp/manifest.json').version")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -s "mcp/release-notes/$version.md" || { echo "::error::mcp/release-notes/$version.md is missing"; exit 1; }
+          bash mcp/build.sh
+          git diff --exit-code # build.sh writes the version into package.json
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the bundle for the next jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle
+          path: mcp/dist/*.mcpb
+          if-no-files-found: error
+          retention-days: 7
+
+  # A fresh computer, so that nothing the build did can hide in the check.
+  test:
+    name: Test the bundle
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      sha256: ${{ steps.check.outputs.sha256 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Get the bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Check every file against the repository
+        id: check
+        env:
+          FILE: ${{ runner.temp }}/bundle/bitcoin-gift-wallet-v${{ needs.build.outputs.version }}.mcpb
+        run: |
+          (cd mcp && npm ci --ignore-scripts)
+          node mcp/check_bundle.js "$FILE" "$RUNNER_TEMP/unpacked"
+          sha256="$(sha256sum "$FILE" | cut -d' ' -f1)"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          echo "SHA-256 of the bundle: $sha256"
+          echo "::notice::SHA-256 of the bundle: $sha256"
+
+      - name: Install Bitcoin Core (verified)
+        run: bash scripts/ci/install-bitcoin-core.sh
+
+      - name: Install Python packages
+        run: python3 -m pip install -r requirements.txt
+
+      - name: MCP server tests with the bundle
+        env:
+          MCP_BUNDLE_DIR: ${{ runner.temp }}/unpacked
+        run: node tests/test_mcp_server.js
+
+      - name: MCP end-to-end tests with the bundle (regtest)
+        env:
+          MCP_BUNDLE_DIR: ${{ runner.temp }}/unpacked
+        run: node tests/test_mcp_e2e.js
+
+  # The only job that may write. It runs no code of the repository or of a package.
+  draft:
+    name: Draft release
+    needs: [build, test]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SHA256: ${{ needs.test.outputs.sha256 }}
+        run: |
+          tag="v$VERSION"
+          file="$RUNNER_TEMP/bundle/bitcoin-gift-wallet-$tag.mcpb"
+          echo "$SHA256  $file" | sha256sum -c -
+
+          # An existing release is never changed, whether published or a draft.
+          releases="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | "\(.tag_name) \(.html_url)"')"
+          if grep "^$tag " <<< "$releases"; then
+            echo "::notice::A release or a draft $tag exists already. Nothing was changed."
+            exit 0
+          fi
+
+          gh release create "$tag" "$file" --draft --target "$GITHUB_SHA" \
+            --title "Bitcoin Gift Wallet $tag" --notes-file "mcp/release-notes/$VERSION.md"
+
+          release="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\")")"
+          test "$(jq -r '.draft' <<< "$release")" = true
+          test "$(jq -r '.assets[0].digest' <<< "$release")" = "sha256:$SHA256"
+          url="$(jq -r '.html_url' <<< "$release")"
+          echo "::notice::Draft $tag waits for the owner's approval: $url"
+          echo "Draft $tag waits for the owner's approval: $url" >> "$GITHUB_STEP_SUMMARY"
