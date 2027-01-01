@@ -10,8 +10,8 @@
  *   Tests 5 to 8: several coins (SegWit, Taproot without and with a backup key,
  *           recovery), each address filled and emptied twice
  *   Test 9: check_all_balances across all regtest wallets
- *   Tests 10 to 12: the fee rate of a sweep (SegWit, Taproot without and with a backup key)
- *           to each kind of address, read from the node
+ *   Tests 10 to 13: the fee rate of a sweep (SegWit, Taproot without and with a backup key)
+ *           and of a recovery, to each kind of address, read from the node
  *
  * Requires: Bitcoin Core (bitcoind + bitcoin-cli) in PATH, npm install in mcp/.
  *
@@ -35,7 +35,7 @@ const BitcoinCrypto = require(path.join(PROJECT_ROOT, 'js', 'bitcoin_crypto.js')
 const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 12;
+const EXPECTED_TESTS = 13;
 
 let passed = 0;
 let failed = 0;
@@ -443,13 +443,13 @@ async function main() {
 
         // ── Tests 5 to 8: several coins, each address used twice ──────────
 
-        // The size counted for n coins and one output to a bc1q address, in vB. Recovery counts the longest kind.
+        // The size counted for n coins and one output to a bc1q address, in vB.
         const COIN = 30_000_000;
         const kinds = {
             segwit:          { type: 'segwit', vsize: n => 11 + n * 69 + 31 },
             taproot:         { type: 'taproot_untweaked', vsize: n => 11 + n * 58 + 31 },
             taproot_tweaked: { type: 'taproot_tweaked', vsize: n => 11 + n * 58 + 31 },
-            recovery:        { type: 'taproot_script_path', vsize: n => 11 + n * 107 + 43 },
+            recovery:        { type: 'taproot_script_path', vsize: n => Math.ceil(10.5 + n * 74.75 + 31) },
         };
         const coinsAt = async address => (await httpPost(`${baseUrl}/api/utxos`,
             { address, network: 'regtest' })).utxos.map(c => [c.txid, c.value_sat]);
@@ -505,7 +505,7 @@ async function main() {
             pass(`check_all_balances (${r.total_wallets} regtest wallets)`);
         } catch (e) { fail('check_all_balances (regtest)', e.message); }
 
-        // ── Tests 10 to 12: the fee rate, for each kind of destination ────
+        // ── Tests 10 to 13: the fee rate, for each kind of destination ────
 
         const node = (...command) => execFileSync('bitcoin-cli', ['-regtest', '-rpcport=18443',
             '-rpcuser=test', '-rpcpassword=test', ...command], { encoding: 'utf8' }).trim();
@@ -517,7 +517,12 @@ async function main() {
                 return { address: made.address, private_key_wif: BitcoinCrypto.privateKeyToWif(
                     BitcoinCrypto.hexToBytes(made.tweaked_private_key_hex), true, 'regtest') };
             },
+            taproot_script_path: () => BitcoinCrypto.generateTaprootAddress('regtest', true),
         };
+        // [coins, sat/vB, tip in percent]. At 1 sat/vB, the lowest rate the node relays, a fee
+        // that is too low is refused.
+        const sweeps = [[1, 1, 0], [2, 1, 0.99], [1, 7, 0], [2, 7, 0.99]];
+        const recoveries = [1, 2, 5].flatMap(n => [1, 7].flatMap(rate => [[n, rate, 0], [n, rate, 0.99]]));
         const destinations = {
             witness_v0_keyhash: () => BitcoinCrypto.generateSegwitAddress('regtest').address,
             witness_v1_taproot: () => BitcoinCrypto.generateTaprootAddress('regtest').address,
@@ -525,34 +530,37 @@ async function main() {
         };
         for (const [type, makeBill] of Object.entries(bills)) {
             const wrong = [];
+            const isRecovery = type === 'taproot_script_path';
             console.log(`\n--- Fee rate: ${type} ---`);
             for (const [script, makeDestination] of Object.entries(destinations)) {
-                // At 1 sat/vB, the lowest rate the node relays, a fee that is too low is refused.
-                for (const [count, rate] of [[1, 1], [2, 1], [1, 7], [2, 7]]) {
-                    const label = `${script}, ${count} coins, ${rate} sat/vB`;
+                for (const [count, rate, tip] of isRecovery ? recoveries : sweeps) {
+                    const label = `${script}, ${count} coins, ${rate} sat/vB, tip ${tip} %`;
                     try {
                         const bill = makeBill();
                         const destination = makeDestination();
                         for (let i = 0; i < count; i++) {
                             await httpPost(`${baseUrl}/api/faucet`, { address: bill.address, amount: COIN / 1e8 });
                         }
-                        const answer = await client.callTool({ name: 'sweep_wallet', arguments: {
-                            wif: bill.private_key_wif, destination, fee_rate: rate, network: 'regtest',
-                            tip_percent: count === 1 ? 0 : 0.99 } });
+                        const key = isRecovery
+                            ? { backup_wif: bill.backup_private_key_wif, internal_pubkey_hex: bill.internal_pubkey_hex }
+                            : { wif: bill.private_key_wif };
+                        const answer = await client.callTool({
+                            name: isRecovery ? 'recover_wallet' : 'sweep_wallet',
+                            arguments: { ...key, destination, fee_rate: rate, network: 'regtest', tip_percent: tip } });
                         assert(!answer.isError, 'the node refused it');
                         const sent = JSON.parse(answer.content[0].text);
                         assert(sent.status === 'broadcast' && sent.address_type === type, 'not sent');
 
                         // The rest is read from the block.
                         const tx = JSON.parse(node('getrawtransaction', sent.txid, '1', node('getbestblockhash')));
-                        assert(tx.vin.length === count && tx.vout.length === count, 'other coins or outputs');
+                        assert(tx.vin.length === count && tx.vout.length === (tip ? 2 : 1), 'other coins or outputs');
                         assert(tx.vout[0].scriptPubKey.type === script
                             && tx.vout[0].scriptPubKey.address === destination, 'another destination');
                         const fee = COIN * count - tx.vout.reduce((sum, o) => sum + Math.round(o.value * 1e8), 0);
                         assert(fee === sent.fee_sats, `paid ${fee}, reported ${sent.fee_sats}`);
                         assert(fee >= tx.vsize * rate, `${(fee / tx.vsize).toFixed(2)} sat/vB paid`);
                         const over = fee / rate - tx.vsize;
-                        assert(over <= 1 + 2 * count, `counted ${over} vB more than the real size`);
+                        assert(over <= (isRecovery ? 0 : 1 + 2 * count), `counted ${over} vB more than the real size`);
                     } catch (e) { wrong.push(`${label}: ${e.message}`); }
                 }
             }

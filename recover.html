@@ -521,7 +521,7 @@
                     </button>
                 </div>
                 <div class="hint" id="scriptPathHint" style="margin-top: 0.3rem;">
-                    Script-path spends are larger than key-path (~107 vB/input vs ~58 vB/input).
+                    Script-path spends are larger than key-path (~75 vB/input vs ~58 vB/input).
                 </div>
             </div>
 
@@ -977,14 +977,12 @@
 
         function estimateVsize() {
             const n = state.nInputs;
-            if (state.segwitBackup) {
-                // An address that is not entered yet counts as the longest kind.
-                let destAddr = document.getElementById('destAddress').value.trim();
-                try { BitcoinCrypto._addressToScriptpubkey(destAddr); } catch { destAddr = null; }
-                return BitcoinCrypto.segwitBackupSweepVsize(true, n, [destAddr]);
-            }
-            // Script-path: larger witness (script + control block)
-            return 11 + n * 107 + 43;
+            // An address that is not entered yet counts as the longest kind.
+            let destAddr = document.getElementById('destAddress').value.trim();
+            try { BitcoinCrypto._addressToScriptpubkey(destAddr); } catch { destAddr = null; }
+            return state.segwitBackup
+                ? BitcoinCrypto.segwitBackupSweepVsize(true, n, [destAddr])
+                : BitcoinCrypto.taprootRecoveryVsize(n, [destAddr]);
         }
 
         function updateFeeEstimate() {

@@ -1064,10 +1064,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             : (tipPercent > 0 ? Math.floor(totalSat * tipPercent / 100) : 0);
         const tipAddr    = TIP_ADDRESSES[network] || TIP_ADDRESSES.mainnet;
 
-        // Estimate vsize (script-path, add 31 vB for P2WPKH tip output if tipping)
-        const nInputs = utxos.length;
-        const tipExtra = tipSat > 0 ? 31 : 0;
-        const vsize   = 11 + nInputs * 107 + 43 + tipExtra;
+        const vsize   = BitcoinCrypto.taprootRecoveryVsize(
+            utxos.length, tipSat > 0 ? [destination, tipAddr] : [destination]);
         const feeSat  = Math.ceil(vsize * feeRate);
         const sendSat = totalSat - feeSat - tipSat;
 

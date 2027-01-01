@@ -2111,11 +2111,10 @@ function buildSignedTaprootScriptpathSweepTx(backupPrivkeyBytes, backupPubkeyX,
 }
 
 /**
- * Largest possible vsize of a sweep of a SegWit bill with a backup key, for the fee.
- * withBackupKey: false for the bill's key, true for the backup key
+ * vsize of a transaction whose inputs all have a witness of witnessSize bytes, its number of items included.
  * outputAddresses: one per output; null for an address that is not known yet (counts as the longest)
  */
-function segwitBackupSweepVsize(withBackupKey, nInputs, outputAddresses) {
+function _sweepVsize(witnessSize, nInputs, outputAddresses) {
     // Without witness: version, number of inputs, inputs, number of outputs, outputs, locktime
     let baseSize = 4 + _compactSize(nInputs).length + 41 * nInputs
         + _compactSize(outputAddresses.length).length + 4;
@@ -2123,10 +2122,27 @@ function segwitBackupSweepVsize(withBackupKey, nInputs, outputAddresses) {
         const length = address === null ? 34 : _addressToScriptpubkey(address).length;
         baseSize += 8 + 1 + length;
     }
+    return Math.ceil((4 * baseSize + 2 + witnessSize * nInputs) / 4);
+}
+
+/**
+ * Largest possible vsize of a sweep of a SegWit bill with a backup key, for the fee.
+ * withBackupKey: false for the bill's key, true for the backup key
+ * outputAddresses: as for _sweepVsize
+ */
+function segwitBackupSweepVsize(withBackupKey, nInputs, outputAddresses) {
     // Number of items, signature (DER with low S has at most 71 bytes, and 1 for the hash type),
     // the empty item of the backup key, script. Each item has 1 byte for its length.
-    const witnessSize = 1 + (1 + 72) + (withBackupKey ? 1 : 0) + (1 + 73);
-    return Math.ceil((4 * baseSize + 2 + witnessSize * nInputs) / 4);
+    return _sweepVsize(1 + (1 + 72) + (withBackupKey ? 1 : 0) + (1 + 73), nInputs, outputAddresses);
+}
+
+/**
+ * vsize of a transaction of buildSignedTaprootScriptpathSweepTx, for the fee. It is exact.
+ * outputAddresses: as for _sweepVsize
+ */
+function taprootRecoveryVsize(nInputs, outputAddresses) {
+    // Number of items, signature (always 64 bytes), script, control block
+    return _sweepVsize(1 + (1 + 64) + (1 + 34) + (1 + 33), nInputs, outputAddresses);
 }
 
 /**
@@ -2338,6 +2354,7 @@ const BitcoinCrypto = {
     buildSignedSegwitSweepTx,
     buildSignedTaprootSweepTx,
     buildSignedTaprootScriptpathSweepTx,
+    taprootRecoveryVsize,
 
     // Internal
     _compactSize,
