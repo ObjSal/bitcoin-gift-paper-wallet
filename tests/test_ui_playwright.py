@@ -10,6 +10,7 @@ Tests the full browser UI flow across 4 pages:
   5. Verify the fee chain: 1.0 BTC - sweep_fee - recover_fee = final_amount
   6. Several coins: SegWit, Taproot without and with a backup key, and recovery,
      each address filled and emptied twice
+  7. Take the coins of a SegWit bill back with nothing but its downloaded backup
 
 Requires:
   - Bitcoin Core (bitcoind + bitcoin-cli) installed and in PATH
@@ -464,6 +465,27 @@ def spend_several_coins(page, base_url, kind, index):
         print(f"  {kind}: {count} coins, {result['amount_sat']:,} sats, fee {fee}")
 
 
+def take_back_with_backup_file(page, base_url, index):
+    """Only the downloaded file goes from the generator to the sweep page."""
+    wallet = generate_wallet(page, base_url, index, "segwit")
+    with page.expect_download() as download:
+        page.click("#downloadBillKeyBtn")
+    with open(download.value.path(), encoding="utf-8") as file:
+        backup = json.load(file)
+    same = backup["bill_private_key_wif"] == wallet["bill_wif"]
+    assert same, "the backup holds another key than the bill"
+    assert (backup["address"], backup["network"]) == (wallet["address"], "regtest")
+    del wallet
+
+    api(base_url, "/api/faucet", {"address": backup["address"], "amount": COIN / 1e8})
+    destination = generate_segwit_address("regtest")["address"]
+    result = sweep_funds(page, base_url, backup["bill_private_key_wif"], backup["address"],
+                         destination, tip=False, label="step13_backup_file", kind=backup["type"])
+    assert coins_at(base_url, destination) == [(result["txid"], result["amount_sat"])]
+    assert coins_at(base_url, backup["address"]) == [], "coins are left"
+    print(f"  {result['amount_sat']:,} sats came back")
+
+
 # ============================================================
 # Main test
 # ============================================================
@@ -651,6 +673,10 @@ def main():
         print("\n--- Step 12: Several coins, each address used twice ---")
         for i, kind in enumerate(VSIZE):
             spend_several_coins(page, base_url, kind, 11 + i)
+
+        # ---- Step 13: The backup file of a SegWit bill ----
+        print("\n--- Step 13: SegWit coins back with only the backup file ---")
+        take_back_with_backup_file(page, base_url, 15)
 
         # Check for unexpected dialogs
         assert not dialogs, f"Unexpected dialogs: {dialogs}"

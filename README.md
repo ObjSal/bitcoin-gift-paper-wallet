@@ -111,6 +111,13 @@ When generating a Taproot address, you can optionally enable a **backup recovery
 - **Bill shows**: Tweaked private key (for key-path spending via sweep page)
 - **Giver keeps**: Backup key + internal pubkey (for script-path spending via recover page)
 
+### SegWit Backup
+
+A SegWit bill has no second key. **Download Backup** saves `bill_private_key_<start of the address>.json`, a copy of the bill's key with its address and network.
+
+- **Whoever has the file can take the coins** until the recipient moves them. Move it somewhere safe: the Downloads folder is often copied to a cloud service.
+- **To get the coins back**: enter the key from the file on the sweep page, not the recover page, and choose SegWit and the network from the file.
+
 ### Networks
 
 | Network | SegWit | Taproot | UTXO Source |
@@ -318,7 +325,7 @@ Once the MCP server is installed, try asking Claude:
 |------|-------------|
 | **Generator** (`index.html`) | Create wallets and print bills — SegWit (P2WPKH) or Taproot (P2TR) |
 | **Sweep** (`sweep.html`) | Recipient enters the private key from the bill to send funds to their own wallet |
-| **Recover** (`recover.html`) | Giver uses their backup key to recover funds via script-path spend |
+| **Recover** (`recover.html`) | Giver uses the backup key of a Taproot bill to recover funds via script-path spend |
 | **Faucet** (`faucet.html`) | Fund addresses with test Bitcoin on a local regtest network (requires server) |
 | **Donate** (`donate.html`) | Support the project with a Bitcoin donation |
 

@@ -29,7 +29,8 @@ from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
-from bitcoin_crypto import _address_to_scriptpubkey  # noqa: E402
+from bitcoin_crypto import (  # noqa: E402
+    _address_to_scriptpubkey, derive_segwit_address_from_privkey, wif_to_private_key)
 
 SUBPATH = "bitcoin-gift-paper-wallet"
 PAGES = ["index.html", "sweep.html", "recover.html", "donate.html", "faucet.html"]
@@ -178,7 +179,7 @@ def assert_bill_loaded(page, wif, network, addr_type):
     assert_key_cleared(page)
 
 
-def generate(page, base, wallet_type, backup=False):
+def generate(page, base, wallet_type, backup=False, network="mainnet"):
     """Generate a bill and return (wallet details by label, sweep QR content)."""
     page.goto(f"{base}/")
     page.evaluate("""() => {
@@ -192,7 +193,7 @@ def generate(page, base, wallet_type, backup=False):
     page.click("#optTaproot" if wallet_type == "taproot" else "#optSegwit")
     if backup:
         page.check("#backupCheckbox")
-    page.select_option("#networkSelect", "mainnet")
+    page.select_option("#networkSelect", network)
     page.click("#generateBtn")
     page.wait_for_selector("#results.visible")
     page.wait_for_function(
@@ -379,6 +380,212 @@ def test_hostile_txid_is_shown_as_text(site):
         assert page.locator("#resultBox img, #resultBox a").count() == 0
 
 
+SEGWIT_BACKUP, TAPROOT_BACKUP = "#downloadBillKeyBtn", "#downloadBackupBtn"
+
+
+def save(page, button, folder):
+    """Click a download button and save the file under its name, over one that exists."""
+    with page.expect_download() as download:
+        page.click(button)
+    path = pathlib.Path(folder) / download.value.suggested_filename
+    download.value.save_as(path)
+    return path
+
+
+def assert_backup_buttons(page, shown):
+    """Only the button in `shown` (or none), and the note only with the SegWit one."""
+    for button in (SEGWIT_BACKUP, TAPROOT_BACKUP):
+        assert page.is_visible(button) == (button == shown), f"{button}: wrong state"
+    assert page.is_visible("#billKeyNote") == (shown == SEGWIT_BACKUP), "note: wrong state"
+
+
+def shown_address(page):
+    return page.inner_text("#walletDetails .detail-row:first-child .value").strip()
+
+
+def generate_another(page):
+    before = shown_address(page)
+    page.wait_for_selector("#generateBtn:not([disabled])")
+    page.click(".new-btn")
+    page.wait_for_function("""before => document.querySelector(
+        '#walletDetails .detail-row .value').textContent.trim() !== before""", arg=before)
+
+
+def test_segwit_backup_holds_the_key_of_the_bill(site):
+    for network in ("mainnet", "testnet4", "regtest"):
+        with site.page() as page, tempfile.TemporaryDirectory() as folder:
+            if network == "regtest":  # offered only where the local server answers
+                page.route(f"**{HEALTH_PROBE}", lambda r: r.fulfill(json={"status": "ok"}))
+            asked = []
+            page.on("request", lambda r: asked.append(f"{r.url} {r.post_data or ''}"))
+            details, link = generate(page, site.base, "segwit", network=network)
+            path = save(page, SEGWIT_BACKUP, folder)
+            text = path.read_text()
+            backup = json.loads(text)
+            assert path.name == f"bill_private_key_{details['Address'][:12]}.json"
+            assert list(backup) == ["warning", "address", "network", "type",
+                                    "bill_private_key_wif"], "other fields, or another order"
+            assert backup["warning"] == "Whoever has this file can take the coins on this bill."
+            assert (backup["address"], backup["network"], backup["type"]) == (
+                details["Address"], network, "segwit")
+            wif = backup["bill_private_key_wif"]
+            same = wif == parse_qs(urlsplit(link).fragment)["wif"][0]
+            assert same, "the key is not the one on the bill"
+            key = wif_to_private_key(wif)["private_key"]
+            assert derive_segwit_address_from_privkey(key, network)["address"] == details["Address"]
+            clean = "sweep.html" not in text and key.hex() not in text.lower()
+            assert clean, "the file holds a sweep link or the key in hex"
+            page.wait_for_load_state("networkidle")
+            leaked = any(wif in a or key.hex() in a for a in asked)
+            assert not leaked, "a request or the address of the download holds the key"
+            assert not site.mempool, "the generator asked mempool.space for something"
+            site.assert_never_sent(wif)
+            site.assert_never_sent(key.hex())
+
+
+def test_backup_button_follows_the_wallet(site):
+    with site.page() as page, tempfile.TemporaryDirectory() as folder:
+        page.goto(f"{site.base}/")
+        assert_backup_buttons(page, None)
+        generate(page, site.base, "segwit")
+        assert_backup_buttons(page, SEGWIT_BACKUP)
+        # The note stands below every button, so it moves none of them.
+        bottom = page.locator("#billKeyNote").bounding_box()["y"]
+        for button in page.locator(".action-bar button:visible").all():
+            box = button.bounding_box()
+            assert box["y"] + box["height"] <= bottom, "the note is above a button"
+
+        # Another type is chosen, but the bill on the page is still the SegWit one.
+        page.click("#optTaproot")
+        assert_backup_buttons(page, SEGWIT_BACKUP)
+        backup = json.loads(save(page, SEGWIT_BACKUP, folder).read_text())
+        assert backup["address"] == shown_address(page)
+
+        generate_another(page)
+        assert_backup_buttons(page, None)
+        page.check("#backupCheckbox")
+        assert_backup_buttons(page, None)
+        generate_another(page)
+        assert_backup_buttons(page, TAPROOT_BACKUP)
+        page.click("#optSegwit")
+        assert_backup_buttons(page, TAPROOT_BACKUP)
+        generate_another(page)
+        assert_backup_buttons(page, SEGWIT_BACKUP)
+        backup = json.loads(save(page, SEGWIT_BACKUP, folder).read_text())
+        assert backup["address"] == shown_address(page), "the file is for another bill"
+
+
+def test_taproot_backup_file_is_unchanged(site):
+    with site.page() as page, tempfile.TemporaryDirectory() as folder:
+        details, _link = generate(page, site.base, "taproot", backup=True)
+        path = save(page, TAPROOT_BACKUP, folder)
+        assert path.name == f"backup_recovery_{details['Address'][:12]}.json"
+        same = path.read_bytes().decode() == (
+            '{\n  "backup_private_key_wif": "%s",\n  "internal_pubkey_hex": "%s",\n'
+            '  "network": "mainnet"\n}'
+            % (details["Backup Private Key (WIF)"], details["Internal Public Key"]))
+        assert same, "the Taproot backup file changed"
+
+
+def test_no_backup_replaces_another(site):
+    """Saved over files of the same name, as some browsers do."""
+    with site.page() as page, tempfile.TemporaryDirectory() as folder:
+        generate(page, site.base, "segwit")
+        saved = {}
+        for _wallet in range(2):
+            for _copy in range(2):
+                path = save(page, SEGWIT_BACKUP, folder)
+                assert path not in saved, "a download replaced an earlier one"
+                saved[path] = shown_address(page)
+            generate_another(page)
+        assert sorted(pathlib.Path(folder).iterdir()) == sorted(saved)
+        assert len(saved) == 4 and len(set(saved.values())) == 2
+        for path, address in saved.items():
+            assert json.loads(path.read_text())["address"] == address
+
+
+def import_file(page, path):
+    with page.expect_file_chooser() as chooser:
+        page.click("text=Import Backup Recovery")
+    chooser.value.set_files(path)
+
+
+def test_recover_page_refuses_other_files(site):
+    """A file without the backup key changes nothing; a Taproot backup still fills the fields."""
+    segwit = ("This is the backup of a SegWit bill. Open the file in a text editor, copy the key "
+              'after "bill_private_key_wif", and paste it on the sweep page.')
+    other = ("This is not a backup recovery file. Choose the file whose name starts with "
+             '"backup_recovery_", or type the two values below.')
+    with site.page() as page, tempfile.TemporaryDirectory() as folder:
+        folder = pathlib.Path(folder)
+        generate(page, site.base, "segwit", network="testnet4")
+        segwit_file = save(page, SEGWIT_BACKUP, folder)
+        key = json.loads(segwit_file.read_text())["bill_private_key_wif"]
+        generate(page, site.base, "taproot", backup=True, network="testnet4")
+        taproot_file = save(page, TAPROOT_BACKUP, folder)
+        recovery = json.loads(taproot_file.read_text())
+
+        refused = [(segwit_file, segwit)]
+        for name, text, message in (
+                ("type", json.dumps({"type": "segwit", "network": "testnet4"}), segwit),
+                ("field", json.dumps({"bill_private_key_wif": key, "network": "testnet4"}), segwit),
+                ("half", json.dumps({"internal_pubkey_hex": "22" * 32, "network": "testnet4"}), other),
+                ("markup", json.dumps({"type": "<img src=x>", "network": "testnet4"}), other),
+                ("null", "null", other),
+                ("bare", key, other)):  # the browser's own message would quote this text
+            (folder / f"{name}.json").write_text(text)
+            refused.append((folder / f"{name}.json", message))
+
+        page.goto(f"{site.base}/recover.html")
+        fields = ("#backupWifInput", "#internalPubkeyInput", "#networkSelect")
+
+        def values():
+            return [page.input_value(f) for f in fields]
+
+        page.fill("#backupWifInput", "typed before")
+        page.fill("#internalPubkeyInput", "11" * 32)
+        before = values()
+        problem = page.locator("#importProblem")
+        assert not problem.is_visible()
+        for path, message in refused:
+            import_file(page, path)
+            problem.get_by_text(message, exact=True).wait_for()
+            unchanged = values() == before
+            assert unchanged, f"{path.stem}: a refused file changed a field"
+            assert page.inner_text("#importStatus") == "", "a refused file is called imported"
+            hidden = key not in page.content()
+            assert hidden, "the page shows the key"
+            assert problem.locator("a").count() == (message == segwit)
+
+        import_file(page, taproot_file)
+        page.wait_for_function(
+            "() => document.getElementById('importStatus').textContent === '\u2713 Imported'")
+        same = values() == [recovery["backup_private_key_wif"],
+                            recovery["internal_pubkey_hex"], "testnet4"]
+        assert same, "the Taproot backup was not imported"
+        assert not problem.is_visible(), "the old message is still there"
+
+        import_file(page, segwit_file)
+        problem.wait_for()
+        assert page.inner_text("#importStatus") == ""
+        problem.locator("a").click()
+        page.wait_for_url(f"{site.base}/sweep.html")
+
+
+def test_recover_page_sends_segwit_bills_to_the_sweep_page(site):
+    with site.page() as page:
+        page.goto(f"{site.base}/recover.html")
+        line = page.locator(".info-box", has_text="For a SegWit bill")
+        assert line.count() == 1 and line.inner_text().strip().startswith("For the gift giver only.")
+        assert line.inner_text().strip().endswith(
+            "For a SegWit bill (address starts with bc1q), open your backup file, copy the key, "
+            "and paste it on the sweep page.")
+        assert line.bounding_box()["y"] < page.locator("#cardStep1").bounding_box()["y"]
+        line.locator("a").click()
+        page.wait_for_url(f"{site.base}/sweep.html")
+        page.wait_for_selector("#wifInput")
+
+
 PICTURE = "**/assets/bill_template.png"
 NO_PICTURE = ("Generation failed: The bill picture could not be loaded, so no wallet was made. "
               "Check your connection and try again.")
@@ -561,6 +768,12 @@ TESTS = [
     test_empty_bill_reports_zero_balance,
     test_recover_with_backup_key,
     test_hostile_txid_is_shown_as_text,
+    test_segwit_backup_holds_the_key_of_the_bill,
+    test_backup_button_follows_the_wallet,
+    test_taproot_backup_file_is_unchanged,
+    test_no_backup_replaces_another,
+    test_recover_page_sends_segwit_bills_to_the_sweep_page,
+    test_recover_page_refuses_other_files,
     test_early_click_waits_for_the_picture,
     test_double_click_makes_one_wallet,
     test_choices_changed_during_the_wait,

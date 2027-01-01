@@ -397,6 +397,8 @@
             and internal public key (both shown in the generator, NOT printed on the bill)
             to recover funds via script-path spending. Only use this if the recipient has
             lost their bill or you need to reclaim the funds.
+            <span style="display: block; margin-top: 0.6rem;">For a SegWit bill (address starts with bc1q), open your backup file, copy the key, and paste it on the
+            <a href="sweep.html" style="color: var(--btc-orange);">sweep page</a>.</span>
         </div>
 
         <!-- Step 1: Enter backup key + internal pubkey -->
@@ -410,6 +412,7 @@
                     Import Backup Recovery
                 </button>
                 <span id="importStatus" style="margin-left: 0.75rem; font-size: 0.85rem; color: var(--success);"></span>
+                <div id="importProblem" class="info-box error hidden" role="alert" style="margin: 0.75rem 0 0;"></div>
             </div>
 
             <div class="form-group">
@@ -692,18 +695,46 @@
             }
         }
 
+        // Says why a file was refused, and nothing of what is in it: it can hold a key.
+        function showImportProblem(isSegwitBackup) {
+            const box = document.getElementById('importProblem');
+            document.getElementById('importStatus').textContent = '';
+            const parts = [];
+            if (isSegwitBackup) {
+                const link = document.createElement('a');
+                link.href = 'sweep.html';
+                link.textContent = 'sweep page';
+                link.style.color = 'var(--btc-orange)';
+                parts.push('This is the backup of a SegWit bill. Open the file in a text editor, ' +
+                    'copy the key after "bill_private_key_wif", and paste it on the ', link, '.');
+            } else {
+                parts.push('This is not a backup recovery file. Choose the file whose name starts ' +
+                    'with "backup_recovery_", or type the two values below.');
+            }
+            // Shown empty first: screen readers announce text that arrives in a visible alert.
+            box.replaceChildren();
+            box.classList.remove('hidden');
+            setTimeout(() => box.replaceChildren(...parts), 100);
+        }
+
         function importBackupRecovery(event) {
             const file = event.target.files[0];
             if (!file) return;
 
+            document.getElementById('importProblem').classList.add('hidden');
+
             const reader = new FileReader();
             reader.onload = function(e) {
                 try {
-                    const data = JSON.parse(e.target.result);
+                    let data = null;
+                    try { data = JSON.parse(e.target.result); } catch { /* not JSON: refused below */ }
 
-                    if (data.backup_private_key_wif) {
-                        document.getElementById('backupWifInput').value = data.backup_private_key_wif;
+                    if (!data?.backup_private_key_wif) {
+                        showImportProblem(data?.type === 'segwit' || !!data?.bill_private_key_wif);
+                        return;
                     }
+
+                    document.getElementById('backupWifInput').value = data.backup_private_key_wif;
                     if (data.internal_pubkey_hex) {
                         document.getElementById('internalPubkeyInput').value = data.internal_pubkey_hex;
                     }
@@ -773,6 +804,7 @@
                       internalPubkeyX: null, outputParity: null, inputScriptpubkey: null,
                       utxos: [], totalSat: 0, nInputs: 0 };
             document.getElementById('backupWifInput').value = '';
+            document.getElementById('importProblem').classList.add('hidden');
             document.getElementById('internalPubkeyInput').value = '';
             document.getElementById('destAddress').value = '';
             document.getElementById('feeRate').value = feePresets.low != null ? feePresets.low : '10';
