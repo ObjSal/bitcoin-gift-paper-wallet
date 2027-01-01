@@ -235,7 +235,7 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
 }
 ```
 
-> **You use the former Python version?** It was removed. Change `command` to `node` and the file to `mcp_server.js`, as above. Your bills stay where they are, in `generated-bills/`.
+> **You use the former Python version?** It was removed. Follow option 2. Your bills stay in `generated-bills/` of this folder, and the server finds them there. The `.mcpb` bundle does not: it uses `~/bitcoin-gift-wallet/generated-bills/`.
 
 Both options expose the same tools. Restart Claude Desktop after editing the config, then ask Claude: *"Generate a taproot paper wallet"*.
 

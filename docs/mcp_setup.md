@@ -10,7 +10,7 @@ Download the `.mcpb` bundle from the [latest GitHub release](https://github.com/
 
 The MCP server runs on Node.js and reuses the crypto modules of the website.
 
-If you set up the former Python version, which was removed: change `command` to `node` and the file to `mcp_server.js`, as in step 2. Your bills stay where they are, in `generated-bills/`.
+If you set up the former Python version, which was removed: follow the steps below. Your bills stay in `generated-bills/` of this folder, and the server finds them there. The `.mcpb` bundle does not: it uses `~/bitcoin-gift-wallet/generated-bills/`.
 
 ### 1. Install dependencies (one-time)
 
