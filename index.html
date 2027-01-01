@@ -344,6 +344,15 @@
             background: rgba(255,255,255,0.15);
         }
 
+        #downloadBillKeyBtn {
+            background: transparent;
+            color: var(--btc-orange);
+            border: 2px solid var(--btc-orange);
+            padding: calc(0.8rem - 2px) calc(1.8rem - 2px);
+        }
+
+        #downloadBillKeyBtn:hover { background: rgba(247, 147, 26, 0.12); }
+
         .bill-credit {
             text-align: center;
             font-size: 0.8rem;
@@ -373,6 +382,7 @@
             color: var(--text-secondary);
             line-height: 1.5;
             text-align: center;
+            text-wrap: balance;
         }
 
         .security-notice {
@@ -477,7 +487,7 @@
                     <button class="download-btn" id="downloadBackupBtn" onclick="downloadBackupRecovery()" style="background: var(--btc-orange); display: none;">
                         Download Backup Recovery
                     </button>
-                    <button class="download-btn" id="downloadBillKeyBtn" onclick="downloadBillKey()" aria-describedby="billKeyNote" style="background: var(--btc-orange); display: none;">
+                    <button class="download-btn" id="downloadBillKeyBtn" onclick="downloadBillKey()" aria-describedby="billKeyNote" style="display: none;">
                         Download Backup
                     </button>
                     <button class="new-btn" onclick="generateWallet()">
@@ -486,7 +496,7 @@
                 </div>
                 <p class="bill-key-note" id="billKeyNote" style="display: none;">
                     The backup is a copy of the bill's key. Whoever has the file can take the coins
-                    until the recipient moves them. Keep it safe: the Downloads folder is often
+                    until the recipient moves them. Move it somewhere safe: the Downloads folder is often
                     copied to a cloud service.
                 </p>
             </div>

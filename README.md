@@ -115,7 +115,7 @@ When generating a Taproot address, you can optionally enable a **backup recovery
 
 A SegWit bill has no second key. **Download Backup** saves `bill_private_key_<start of the address>.json`, a copy of the bill's key with its address and network.
 
-- **Whoever has the file can take the coins** until the recipient moves them. Keep it safe: the Downloads folder is often copied to a cloud service.
+- **Whoever has the file can take the coins** until the recipient moves them. Move it somewhere safe: the Downloads folder is often copied to a cloud service.
 - **To get the coins back**: enter the key from the file on the sweep page, not the recover page, and choose SegWit and the network from the file.
 
 ### Networks

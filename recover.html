@@ -383,10 +383,6 @@
             <a href="donate.html">Donate</a>
         </div>
 
-        <div class="info-box address" style="margin-bottom: 1.5rem;">
-            For a SegWit bill, use the <a href="sweep.html" style="color: var(--btc-orange);">sweep page</a> with the key from your backup file.
-        </div>
-
         <!-- Step indicator -->
         <div class="step-indicator">
             <div class="step active" id="step1">1</div>
@@ -401,6 +397,8 @@
             and internal public key (both shown in the generator, NOT printed on the bill)
             to recover funds via script-path spending. Only use this if the recipient has
             lost their bill or you need to reclaim the funds.
+            <span style="display: block; margin-top: 0.6rem;">For a SegWit bill (address starts with bc1q), open your backup file, copy the key, and paste it on the
+            <a href="sweep.html" style="color: var(--btc-orange);">sweep page</a>.</span>
         </div>
 
         <!-- Step 1: Enter backup key + internal pubkey -->
@@ -701,16 +699,22 @@
         function showImportProblem(isSegwitBackup) {
             const box = document.getElementById('importProblem');
             document.getElementById('importStatus').textContent = '';
+            const parts = [];
             if (isSegwitBackup) {
                 const link = document.createElement('a');
                 link.href = 'sweep.html';
                 link.textContent = 'sweep page';
                 link.style.color = 'var(--btc-orange)';
-                box.replaceChildren('This is the backup of a SegWit bill. Use the ', link, ' with the key in it.');
+                parts.push('This is the backup of a SegWit bill. Open the file in a text editor, ' +
+                    'copy the key after "bill_private_key_wif", and paste it on the ', link, '.');
             } else {
-                box.replaceChildren('This is not a backup recovery file.');
+                parts.push('This is not a backup recovery file. Choose the file whose name starts ' +
+                    'with "backup_recovery_", or type the two values below.');
             }
+            // Shown empty first: screen readers announce text that arrives in a visible alert.
+            box.replaceChildren();
             box.classList.remove('hidden');
+            setTimeout(() => box.replaceChildren(...parts), 100);
         }
 
         function importBackupRecovery(event) {

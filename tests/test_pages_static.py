@@ -512,8 +512,10 @@ def import_file(page, path):
 
 def test_recover_page_refuses_other_files(site):
     """A file without the backup key changes nothing; a Taproot backup still fills the fields."""
-    segwit = "This is the backup of a SegWit bill. Use the sweep page with the key in it."
-    other = "This is not a backup recovery file."
+    segwit = ("This is the backup of a SegWit bill. Open the file in a text editor, copy the key "
+              'after "bill_private_key_wif", and paste it on the sweep page.')
+    other = ("This is not a backup recovery file. Choose the file whose name starts with "
+             '"backup_recovery_", or type the two values below.')
     with site.page() as page, tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
         generate(page, site.base, "segwit", network="testnet4")
@@ -574,8 +576,10 @@ def test_recover_page_sends_segwit_bills_to_the_sweep_page(site):
     with site.page() as page:
         page.goto(f"{site.base}/recover.html")
         line = page.locator(".info-box", has_text="For a SegWit bill")
-        assert line.inner_text().strip() == (
-            "For a SegWit bill, use the sweep page with the key from your backup file.")
+        assert line.count() == 1 and line.inner_text().strip().startswith("For the gift giver only.")
+        assert line.inner_text().strip().endswith(
+            "For a SegWit bill (address starts with bc1q), open your backup file, copy the key, "
+            "and paste it on the sweep page.")
         assert line.bounding_box()["y"] < page.locator("#cardStep1").bounding_box()["y"]
         line.locator("a").click()
         page.wait_for_url(f"{site.base}/sweep.html")
