@@ -410,12 +410,12 @@
                 <div class="option-card selected" id="optSegwit" onclick="selectType('segwit')">
                     <span class="badge badge-segwit">SegWit</span>
                     <h3>Native SegWit (P2WPKH)</h3>
-                    <p>Standard bc1q... address. Widely supported, lower fees than legacy.</p>
+                    <p>Recommended for gifts. Standard bc1q... address, widely supported. Its public key stays hidden until the coins are spent.</p>
                 </div>
                 <div class="option-card" id="optTaproot" onclick="selectType('taproot')">
                     <span class="badge badge-taproot">Taproot</span>
                     <h3>Taproot (P2TR)</h3>
-                    <p>Modern bc1p... address. Enhanced privacy and smart contract capabilities.</p>
+                    <p>Modern bc1p... address with an optional backup key. Its public key is visible from the start. That is safe today, but could matter if quantum computers one day break today's signatures.</p>
                 </div>
             </div>
 
@@ -428,6 +428,9 @@
                             Creates a second private key that can also spend from this address.
                             Keep this backup key safe — if the recipient loses their printed bill,
                             you can recover the funds using this backup key.
+                            With it you can also take the coins back at any time, until the recipient
+                            moves them to their own wallet. Even without it, whoever makes a bill could
+                            keep a copy of its key.
                         </div>
                     </div>
                 </label>
