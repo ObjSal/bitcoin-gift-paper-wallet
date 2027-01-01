@@ -15,6 +15,7 @@
 
 const fs   = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { execFile } = require('child_process');
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
@@ -262,6 +263,10 @@ async function saveBill(address, wif, addressType, isTweaked, network, walletDat
         fs.writeFileSync(billFd, png);
         fs.fsyncSync(billFd);
         billSaved = true;
+    } catch (e) {
+        if (!jsonSaved) throw e;
+        throw new Error(`The picture of the bill was not saved: ${e.message}. ` +
+            `The key is in ${path.basename(jsonPath)}.`, { cause: e });
     } finally {
         // Both files are from this call. A complete JSON is never deleted.
         cleanUp(() => fs.closeSync(jsonFd), () => fs.closeSync(billFd));
@@ -270,6 +275,40 @@ async function saveBill(address, wif, addressType, isTweaked, network, walletDat
     }
 
     return { billPath, jsonPath };
+}
+
+// A crash can leave a picture that is empty or cut off. Looks only at its two ends.
+const PNG_START = Buffer.from('89504e470d0a1a0a', 'hex');
+const PNG_END   = Buffer.from('0000000049454e44ae426082', 'hex');
+
+function hasBothEnds(billPath) {
+    let fd;
+    try {
+        fd = fs.openSync(billPath, 'r');
+        const start = Buffer.alloc(PNG_START.length);
+        const end   = Buffer.alloc(PNG_END.length);
+        fs.readSync(fd, start, 0, start.length, 0);
+        fs.readSync(fd, end, 0, end.length, Math.max(0, fs.fstatSync(fd).size - end.length));
+        return start.equals(PNG_START) && end.equals(PNG_END);
+    } catch (_) {
+        return false;
+    } finally {
+        if (fd !== undefined) cleanUp(() => fs.closeSync(fd));
+    }
+}
+
+// Throws if pixels are missing or wrong. loadImage cannot tell: it draws
+// half a picture without an error, and some damage ends the whole process.
+function checkPicture(billPath) {
+    if (!hasBothEnds(billPath)) throw new Error('empty or cut off');
+    const png = fs.readFileSync(billPath);
+    const pixels = [];
+    for (let at = PNG_START.length; at < png.length;) {
+        const length = png.readUInt32BE(at);
+        if (png.toString('latin1', at + 4, at + 8) === 'IDAT') pixels.push(png.subarray(at + 8, at + 8 + length));
+        at += length + 12;
+    }
+    zlib.inflateSync(Buffer.concat(pixels)); // compares their checksum
 }
 
 function openFile(filePath) {
@@ -1104,7 +1143,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 const data = JSON.parse(fs.readFileSync(path.join(BILLS_DIR, jsonFile), 'utf8'));
                 const bill = jsonFile.replace(/\.json$/, '.png');
                 return {
-                    bill: allFiles.includes(bill) ? bill : null,
+                    bill: allFiles.includes(bill) && hasBothEnds(path.join(BILLS_DIR, bill)) ? bill : null,
                     metadata_json: jsonFile,
                     type: data.type || null,
                     network: data.network || null,
@@ -1140,16 +1179,25 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
         const filePath = path.join(BILLS_DIR, args.filename);
         if (filePath.endsWith('.png')) {
-            openFile(filePath);
             const jsonPath = filePath.replace(/\.png$/, '.json');
             let meta = {};
-            try { meta = JSON.parse(fs.readFileSync(jsonPath, 'utf8')); } catch (_) {}
+            try { meta = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) || {}; } catch (_) {}
+            let preview;
+            try {
+                checkPicture(filePath);
+                preview = await shrinkBillForPreview(filePath);
+            } catch (_) {
+                const error = `The picture ${args.filename} is damaged and was not opened.` +
+                    (meta.private_key_wif ? ` The key is in ${path.basename(jsonPath)}.` : '');
+                return { content: [{ type: 'text', text: JSON.stringify({ error }) }] };
+            }
+            openFile(filePath);
             return {
                 content: [
                     { type: 'text', text: JSON.stringify({ status: 'opened', path: filePath }, null, 2) },
                 ],
                 structuredContent: {
-                    billImageBase64: await shrinkBillForPreview(filePath),
+                    billImageBase64: preview,
                     billFilename: path.basename(filePath),
                     address: meta.address || '',
                     addressType: meta.type || '',
