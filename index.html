@@ -406,6 +406,8 @@
             color: var(--danger);
         }
 
+        .bill-key-note strong { color: var(--text-primary); }
+
         @media (max-width: 600px) {
             .options-grid { grid-template-columns: 1fr; }
             .container { padding: 1rem; }
@@ -444,6 +446,15 @@
                 </div>
             </div>
 
+            <div class="network-select">
+                <label for="networkSelect">Network:</label>
+                <select id="networkSelect">
+                    <option value="mainnet">Mainnet</option>
+                    <option value="testnet4">Testnet4</option>
+                    <option value="regtest">Regtest (Testing)</option>
+                </select>
+            </div>
+
             <div class="backup-option" id="backupOption">
                 <label>
                     <input type="checkbox" id="backupCheckbox">
@@ -465,22 +476,13 @@
                     <div>
                         <strong>Separate Backup Key</strong> (Experimental, test networks only)
                         <div class="info">
-                            You also get a file with a second key that can take the coins. After spending, the
-                            transaction shows which key was used: a strong hint, not proof, because the key on
-                            the bill can also make the second one. Other wallets show 0, so the recipient needs
+                            You also get a file with a second key. With it you can take the coins back, for
+                            example if the bill is lost. The transaction then shows which key was used: a strong
+                            hint of who spent them, not proof. Other wallets show 0, so the recipient needs
                             this site.
                         </div>
                     </div>
                 </label>
-            </div>
-
-            <div class="network-select">
-                <label for="networkSelect">Network:</label>
-                <select id="networkSelect">
-                    <option value="mainnet">Mainnet</option>
-                    <option value="testnet4">Testnet4</option>
-                    <option value="regtest">Regtest (Testing)</option>
-                </select>
             </div>
 
             <button class="generate-btn" id="generateBtn" onclick="generateWallet()">
@@ -524,9 +526,9 @@
                     copied to a cloud service.
                 </p>
                 <p class="bill-key-note" id="segwitBackupNote" style="display: none;">
-                    The file holds the second key, not the key on the bill. This page does not show that key,
-                    so save the file now. Whoever has it can take the coins until the recipient moves them:
-                    keep it somewhere safe, not in the Downloads folder. To take the coins back, import it on the
+                    <strong>Download the backup key now: this page does not show it.</strong> Whoever has the
+                    file can take the coins until the recipient moves them, so move it out of the Downloads
+                    folder to somewhere safe. To take the coins back, import it on the
                     <a href="recover.html" style="color: var(--btc-orange);">Backup Recovery page</a>.
                 </p>
             </div>

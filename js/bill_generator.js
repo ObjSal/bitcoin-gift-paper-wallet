@@ -59,14 +59,15 @@ const SEGWIT_BACKUP_NOTE = {
  * @param {number} maxHeight
  * @param {number} startSize
  * @param {string} fontFamily
+ * @param {string} [style] - e.g. "bold", so that the text is measured as it is drawn
  * @returns {{ font: string, width: number, height: number, size: number }}
  */
-function _fitFontToBox(ctx, text, maxWidth, maxHeight, startSize, fontFamily) {
+function _fitFontToBox(ctx, text, maxWidth, maxHeight, startSize, fontFamily, style) {
     if (startSize === undefined) startSize = 36;
     if (fontFamily === undefined) fontFamily = '"Courier New", monospace';
 
     for (let size = startSize; size > 5; size--) {
-        const font = `${size}px ${fontFamily}`;
+        const font = `${style || ''} ${size}px ${fontFamily}`.trim();
         ctx.font = font;
         const metrics = ctx.measureText(text);
         const tw = metrics.width;
@@ -221,8 +222,8 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
         const lineH = (box.y2 - box.y1) / lines.length;
         ctx.fillStyle = color;
         lines.forEach(({ text, style, size }, i) => {
-            const fit = _fitFontToBox(ctx, text, box.x2 - box.x1, lineH, size, fontFamily);
-            ctx.font = `${style} ${fit.size}px ${fontFamily}`.trim();
+            const fit = _fitFontToBox(ctx, text, box.x2 - box.x1, lineH, size, fontFamily, style);
+            ctx.font = fit.font;
             const textX = (box.x1 + box.x2 - ctx.measureText(text).width) / 2;
             ctx.fillText(text, textX, box.y1 + i * lineH + (lineH + fit.size * 0.8) / 2);
         });
@@ -281,7 +282,9 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
         const addrFontFamily = addressType === 'taproot' || addressType === 'segwit_backup'
             ? '"Arial Narrow", "Helvetica Neue", Arial, sans-serif'
             : '"Courier New", monospace';
-        const fit = _fitFontToBox(ctx, address, tw, th, 36, addrFontFamily);
+        // The longest address keeps a margin to the edges of the white band
+        const margin = addressType === 'segwit_backup' ? 24 : 0;
+        const fit = _fitFontToBox(ctx, address, tw - margin, th, 36, addrFontFamily);
 
         ctx.fillStyle = 'rgb(30, 30, 30)';
         ctx.font = fit.font;
