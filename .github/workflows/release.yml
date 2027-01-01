@@ -15,6 +15,7 @@ on:
       - mcp/build.sh
       - mcp/check_bundle.js
       - mcp/platform_packages.js
+      - "mcp/packer/**"
       - mcp/package.json
       - mcp/package-lock.json
       - .github/workflows/release.yml
@@ -103,12 +104,12 @@ jobs:
         env:
           FILE: ${{ runner.temp }}/bundle/bitcoin-gift-wallet-v${{ needs.build.outputs.version }}.mcpb
         run: |
-          (cd mcp && npm ci)
-          unzip -q "$FILE" -d "$RUNNER_TEMP/unpacked"
-          node mcp/check_bundle.js "$RUNNER_TEMP/unpacked"
+          (cd mcp && npm ci --ignore-scripts)
+          node mcp/check_bundle.js "$FILE" "$RUNNER_TEMP/unpacked"
           sha256="$(sha256sum "$FILE" | cut -d' ' -f1)"
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
-          echo "SHA-256 of the bundle: \`$sha256\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "SHA-256 of the bundle: $sha256"
+          echo "::notice::SHA-256 of the bundle: $sha256"
 
       - name: Install Bitcoin Core (verified)
         run: bash scripts/ci/install-bitcoin-core.sh

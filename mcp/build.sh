@@ -44,14 +44,15 @@ echo "==> Copying assets..."
 cp "$PROJECT_ROOT/assets/bill_template.png" "$BUILD_DIR/assets/"
 
 echo "==> Installing production dependencies, exactly as in package-lock.json..."
-(cd "$BUILD_DIR" && npm ci --omit=dev --no-audit --no-fund 2>&1 | tail -3)
+(cd "$BUILD_DIR" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund 2>&1 | tail -3)
 
 echo "==> Adding the picture library for macOS, Windows and Linux..."
 node "$SCRIPT_DIR/platform_packages.js" install "$BUILD_DIR"
 
 echo "==> Packing .mcpb bundle..."
 MCPB_FILE="bitcoin-gift-wallet-v${VERSION}.mcpb"
-npx --yes @anthropic-ai/mcpb@2.1.2 pack "$BUILD_DIR" "$OUTPUT_DIR/$MCPB_FILE"
+(cd "$SCRIPT_DIR/packer" && npm ci --ignore-scripts --no-audit --no-fund 2>&1 | tail -1)
+"$SCRIPT_DIR/packer/node_modules/.bin/mcpb" pack "$BUILD_DIR" "$OUTPUT_DIR/$MCPB_FILE"
 
 echo ""
 echo "==> Done! Bundle created at:"

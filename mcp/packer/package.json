@@ -1,0 +1,8 @@
+{
+  "name": "bundle-packer",
+  "private": true,
+  "description": "The tool that packs the .mcpb bundle, with every version locked. It is not part of the bundle.",
+  "dependencies": {
+    "@anthropic-ai/mcpb": "2.1.2"
+  }
+}

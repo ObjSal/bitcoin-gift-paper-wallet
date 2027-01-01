@@ -38,8 +38,9 @@ All of it runs in the browser. `main` is the live site: https://byteapps.com/bit
 - **Ask first** before publishing a release, a force push, or deleting what the session did not create.
 - **Releases of the Claude Desktop tool**: a merged pull request with a new version in `mcp/manifest.json` (also in the two
   package files) and `mcp/release-notes/<version>.md` makes a tested *draft* release. Then ask the owner to publish it, with what
-  changed and what was not tested. Only after a yes to this version, merge `<version> <SHA-256>` in `mcp/approved-release`; that
-  publishes the draft. The checksum is in the log of "Release draft". See `docs/mcp_setup.md`.
+  changed and what was not tested. Only after a yes to this version, merge a pull request with nothing but `<version> <SHA-256>` in
+  `mcp/approved-release`; that publishes the draft. Take the checksum from the "Release draft" run on `main` that made it, never
+  from the draft. GitHub cannot see the owner's yes, so this rule is the only guard. See `docs/mcp_setup.md`.
 - **Before a push**: run the suites the change affects and read their result lines. A new test must fail without the change.
 - **Never** open, print or upload files in `generated-bills/`: they can hold real keys. Tests use keys made for the run, and no
   message shows one. Never put links to Claude sessions or artifacts in commits, pull requests or releases.

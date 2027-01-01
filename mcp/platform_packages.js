@@ -17,8 +17,35 @@ const path = require('path');
 const PLATFORMS = ['darwin-arm64', 'darwin-x64', 'win32-x64-msvc', 'linux-x64-gnu', 'linux-arm64-gnu'];
 const LOCK = JSON.parse(fs.readFileSync(path.join(__dirname, 'package-lock.json'), 'utf8')).packages;
 
-const filesIn = dir => fs.readdirSync(dir, { recursive: true })
-    .filter(f => !fs.statSync(path.join(dir, f)).isDirectory()).sort();
+// Left out of the bundle by the packer; nothing needs them to run
+const LEFT_OUT = /\.d\.ts$|\.map$|(^|\/)(tsconfig\.json|\.eslintrc|\.nycrc|\.editorconfig)$/;
+
+/** All files below a folder, with forward slashes. A link or anything else is refused, or skipped with skipLinks. */
+function filesIn(dir, { skipLinks = false } = {}, prefix = '') {
+    return fs.readdirSync(path.join(dir, prefix), { withFileTypes: true }).flatMap(entry => {
+        const name = prefix + entry.name;
+        if (entry.isDirectory()) return filesIn(dir, { skipLinks }, `${name}/`);
+        if (entry.isFile()) return [name];
+        if (skipLinks) return [];
+        throw new Error(`${name} is a link or a special file`);
+    });
+}
+
+/** The files in dir must be those in original: none changed, added or missing. skip(name) leaves files out. */
+function compare(dir, original, label, skip = () => false) {
+    const files = filesIn(dir).filter(file => !skip(file));
+    for (const file of files) {
+        const source = path.join(original, file);
+        if (!fs.existsSync(source) || !fs.readFileSync(source).equals(fs.readFileSync(path.join(dir, file)))) {
+            throw new Error(`${label}/${file} is not the original`);
+        }
+    }
+    const present = new Set(files);
+    for (const file of filesIn(original, { skipLinks: true })) {
+        if (!present.has(file) && !skip(file) && !LEFT_OUT.test(file)) throw new Error(`${label}/${file} is missing`);
+    }
+    return files.length;
+}
 
 function download(name, tempDir) {
     const entry = LOCK[`node_modules/${name}`];
@@ -47,24 +74,14 @@ function main([command, bundle]) {
                 fs.rmSync(target, { recursive: true, force: true });
                 fs.cpSync(source, target, { recursive: true });
             } else {
-                // Packing leaves out some files, but not the library itself
-                const packed = filesIn(target);
-                if (!packed.some(f => f.endsWith('.node'))) throw new Error(`${name}: the library is missing`);
-                for (const file of packed) {
-                    const original = path.join(source, file);
-                    if (!fs.existsSync(original) ||
-                        !fs.readFileSync(original).equals(fs.readFileSync(path.join(target, file)))) {
-                        throw new Error(`${name}: ${file} is not the original`);
-                    }
-                }
+                compare(target, source, name);
             }
             console.log(`    ${name}: ${command === 'install' ? 'added' : 'original'}`);
         }
     } finally {
         fs.rmSync(tempDir, { recursive: true, force: true });
     }
-    return PLATFORMS.map(p => `@napi-rs/canvas-${p}`);
 }
 
-module.exports = { main, filesIn };
+module.exports = { main, filesIn, compare, PLATFORMS };
 if (require.main === module) main(process.argv.slice(2));

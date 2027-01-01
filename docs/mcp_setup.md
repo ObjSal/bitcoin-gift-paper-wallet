@@ -164,8 +164,10 @@ GitHub builds the released bundle, in two steps. Each one is a pull request.
    `mcp/release-notes/<version>.md`. After the merge, `release.yml` builds the bundle, compares every file in it with this
    repository, runs the MCP tests with it, and makes a draft release. An existing release is never changed; to build a draft again,
    delete it and start the workflow "Release draft" by hand.
-2. **Publish**, only after the owner approved the draft: put `<version> <SHA-256 of the bundle>` into `mcp/approved-release`. After the
-   merge, `release-publish.yml` publishes the draft if it holds exactly that file. The owner can also press "Publish release" on the draft.
+2. **Publish**, only after the owner approved the draft: put `<version> <SHA-256 of the bundle>` into `mcp/approved-release`, in a pull
+   request with nothing else. The checksum is in the "Release draft" run on `main` that made the draft; do not take it from the draft,
+   whose file could have been replaced. After the merge, `release-publish.yml` publishes the draft if it holds exactly that file. The
+   owner can also press "Publish release" on the draft. GitHub does not know who approved: whoever can merge to `main` can publish.
 
 ---
 
