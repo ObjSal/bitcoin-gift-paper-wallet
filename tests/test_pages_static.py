@@ -1396,7 +1396,8 @@ def test_choice_of_a_backup_key_after_every_switch(site):
 
 
 def test_no_backup_key_bill_for_mainnet(site):
-    refusal = "Generation failed: A SegWit bill with a separate backup key can only be made for a test network."
+    refusal = ("Generation failed: A bill with a separate backup key can only be made for a test network. "
+               "Reload the page and try again.")
     ordinary = ["generateSegwitAddress", "mainnet"], ["segwit", False, "mainnet"]
     with site.page() as page:
         open_watched(page, site)
@@ -1519,7 +1520,7 @@ def test_backup_key_bill_and_its_file(site):
 
 def test_texts_on_every_kind_of_bill(site):
     """Only the new kind says what it is. Its address fits in the white band, its key is unchanged."""
-    note = ["SegWit (backup key)", "Use the link: other wallets will show 0."]
+    note = ["SegWit (backup key)", "Scan to take the coins.", "Other wallets show 0."]
     with site.page() as page:
         open_watched(page, site)
         page.select_option("#networkSelect", "testnet4")

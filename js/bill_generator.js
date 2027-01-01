@@ -32,13 +32,15 @@ const BANNER_RIGHT_BOX  = { x1: 1326, y1: 305, x2: 1425, y2: 339 };
 
 // Printed only on a SegWit bill with a separate backup key. The sweep page asks for the first
 // line in exactly these words. Everything about its look is here.
+// Sizes are pixels of the bill; 30 px is 7 pt when the bill is printed 156 mm wide.
 const SEGWIT_BACKUP_NOTE = {
-    box: { x1: 1400, y1: 408, x2: 1808, y2: 468 },  // below "SPEND & WITHDRAW PRIVATE KEY"
+    box: { x1: 1517, y1: 408, x2: 1817, y2: 516 },  // centred below "SPEND & WITHDRAW PRIVATE KEY"
     color: 'rgb(30, 30, 30)',
     fontFamily: 'Arial, Helvetica, sans-serif',
     lines: [
-        { text: 'SegWit (backup key)', style: 'bold', size: 24 },
-        { text: 'Use the link: other wallets will show 0.', style: '', size: 20 },
+        { text: 'SegWit (backup key)', style: 'bold', size: 30 },
+        { text: 'Scan to take the coins.', style: '', size: 28 },
+        { text: 'Other wallets show 0.', style: '', size: 28 },
     ],
 };
 
@@ -221,7 +223,7 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
         lines.forEach(({ text, style, size }, i) => {
             const fit = _fitFontToBox(ctx, text, box.x2 - box.x1, lineH, size, fontFamily);
             ctx.font = `${style} ${fit.size}px ${fontFamily}`.trim();
-            const textX = box.x2 - ctx.measureText(text).width;
+            const textX = (box.x1 + box.x2 - ctx.measureText(text).width) / 2;
             ctx.fillText(text, textX, box.y1 + i * lineH + (lineH + fit.size * 0.8) / 2);
         });
     }
