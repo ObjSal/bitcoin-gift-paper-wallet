@@ -367,6 +367,14 @@
             flex-wrap: wrap;
         }
 
+        .bill-key-note {
+            margin-top: 1rem;
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            line-height: 1.5;
+            text-align: center;
+        }
+
         .security-notice {
             margin-top: 2rem;
             padding: 1rem 1.5rem;
@@ -469,10 +477,18 @@
                     <button class="download-btn" id="downloadBackupBtn" onclick="downloadBackupRecovery()" style="background: var(--btc-orange); display: none;">
                         Download Backup Recovery
                     </button>
+                    <button class="download-btn" id="downloadBillKeyBtn" onclick="downloadBillKey()" aria-describedby="billKeyNote" style="background: var(--btc-orange); display: none;">
+                        Download Backup
+                    </button>
                     <button class="new-btn" onclick="generateWallet()">
                         Generate Another
                     </button>
                 </div>
+                <p class="bill-key-note" id="billKeyNote" style="display: none;">
+                    The backup is a copy of the bill's key. Whoever has the file can take the coins
+                    until the recipient moves them. Keep it safe: the Downloads folder is often
+                    copied to a cloud service.
+                </p>
             </div>
 
             <div class="card">
@@ -705,6 +721,11 @@
             const backupBtn = document.getElementById('downloadBackupBtn');
             backupBtn.style.display = wallet.has_backup ? 'inline-flex' : 'none';
 
+            // A SegWit bill has no second key: its backup is a copy of the key on the bill
+            const isSegwit = wallet.type === 'segwit_p2wpkh';
+            document.getElementById('downloadBillKeyBtn').style.display = isSegwit ? 'inline-flex' : 'none';
+            document.getElementById('billKeyNote').style.display = isSegwit ? 'block' : 'none';
+
             // Show results
             document.getElementById('results').classList.add('visible');
             document.getElementById('results').scrollIntoView({ behavior: 'smooth' });
@@ -747,6 +768,35 @@
             const link = document.createElement('a');
             link.href = URL.createObjectURL(blob);
             link.download = `backup_recovery_${wallet.address.substring(0, 12)}.json`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(link.href);
+        }
+
+        // The backup of a SegWit bill. Its field and file names differ from the Taproot
+        // backup on purpose: that one holds another key and belongs on the recover page.
+        function downloadBillKey() {
+            if (!currentWallet) return;
+            const wallet = currentWallet.wallet;
+            if (wallet.type !== 'segwit_p2wpkh') return;
+
+            const copy = {
+                warning: 'Whoever has this file can take the coins on this bill.',
+                address: wallet.address,
+                network: currentWallet.network,
+                type: 'segwit',
+                bill_private_key_wif: wallet.bill_wif,
+            };
+
+            // Not every browser renames a file that exists, so a second copy gets its own name.
+            currentWallet.keyCopies = (currentWallet.keyCopies || 0) + 1;
+            const suffix = currentWallet.keyCopies > 1 ? `_${currentWallet.keyCopies}` : '';
+
+            const blob = new Blob([JSON.stringify(copy, null, 2)], { type: 'application/json' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = `bill_private_key_${wallet.address.substring(0, 12)}${suffix}.json`;
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
