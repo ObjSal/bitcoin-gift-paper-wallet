@@ -61,6 +61,8 @@ python3 -m http.server 8080
 
 That's it. All crypto, QR generation, and bill rendering happen client-side in JavaScript.
 
+> **Bills made before 2026-12-31:** some private key QR codes do not work. See [how to check a bill and get the coins](docs/broken_private_key_qr.md).
+
 ### Option 4: Run with Python Server (for regtest testing)
 
 ```bash
