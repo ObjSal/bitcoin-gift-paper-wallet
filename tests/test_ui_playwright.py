@@ -510,15 +510,28 @@ def node(*command):
 
 
 def spend_backup_key_bill(page, base_url, how, count):
-    """A SegWit bill with a separate backup key. No page makes one yet, so the code of the site does."""
-    page.goto(f"{base_url}/sweep.html")
-    bill, file = page.evaluate("""() => {
-        const C = BitcoinCrypto, bill = C.generateSegwitBackupAddress('regtest');
-        return [bill, C.buildSegwitBackupFile(C.hexToBytes(bill.backup_private_key_hex),
-            C.hexToBytes(bill.public_key_hex), 'regtest')];
+    """A SegWit bill with a separate backup key, made and downloaded on the generator page."""
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    page.evaluate("""() => {
+        const draw = QRGenerator.generateQR;
+        window.__qr = [];
+        QRGenerator.generateQR = (text, ...rest) => { window.__qr.push(text); return draw(text, ...rest); };
     }""")
-    address, script, wif = bill["address"], bill["script_hex"], bill["private_key_wif"]
-    del bill
+    page.select_option("#networkSelect", "regtest")
+    page.check("#segwitBackupCheckbox")
+    page.click("#generateBtn")
+    page.wait_for_selector("#results.visible", timeout=ACTION_TIMEOUT)
+    wallet = extract_wallet_details(page, "segwit")
+    address, wif = wallet["address"], wallet["bill_wif"]
+    link, = [text for text in page.evaluate("() => window.__qr") if "sweep.html" in text]
+    with page.expect_download() as download:
+        page.click("#downloadSegwitBackupBtn")
+    with open(download.value.path(), encoding="utf-8") as saved:
+        file = saved.read()
+    script = json.loads(file)["script_hex"]
+    clean = wif not in file
+    assert clean, "the backup file holds the bill's key"
     for _ in range(count):
         api(base_url, "/api/faucet", {"address": address, "amount": COIN / 1e8})
     destination, _out = new_destination(p2wsh=count > 1)
@@ -530,9 +543,9 @@ def spend_backup_key_bill(page, base_url, how, count):
         with page.expect_file_chooser() as chooser:
             page.click("text=Import Backup Recovery")
         chooser.value.set_files({"name": "backup.json", "mimeType": "application/json",
-                                 "buffer": json.dumps(file).encode()})
+                                 "buffer": file.encode()})
     elif how == "link":
-        page.goto(f"{base_url}/sweep.html#wif={wif}&network=regtest&type=segwit_backup")
+        page.goto(link)
         page.wait_for_load_state("networkidle")
         page.click("#btnDerive")
     else:

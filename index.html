@@ -171,6 +171,12 @@
             margin-top: 2px;
         }
 
+        .backup-option input[type="checkbox"]:focus-visible,
+        .download-btn:focus-visible {
+            outline: 2px solid var(--btc-orange);
+            outline-offset: 2px;
+        }
+
         .backup-option .info {
             font-size: 0.8rem;
             color: var(--text-secondary);
@@ -400,6 +406,8 @@
             color: var(--danger);
         }
 
+        .bill-key-note strong { color: var(--text-primary); }
+
         @media (max-width: 600px) {
             .options-grid { grid-template-columns: 1fr; }
             .container { padding: 1rem; }
@@ -438,6 +446,15 @@
                 </div>
             </div>
 
+            <div class="network-select">
+                <label for="networkSelect">Network:</label>
+                <select id="networkSelect">
+                    <option value="mainnet">Mainnet</option>
+                    <option value="testnet4">Testnet4</option>
+                    <option value="regtest">Regtest (Testing)</option>
+                </select>
+            </div>
+
             <div class="backup-option" id="backupOption">
                 <label>
                     <input type="checkbox" id="backupCheckbox">
@@ -453,13 +470,19 @@
                 </label>
             </div>
 
-            <div class="network-select">
-                <label for="networkSelect">Network:</label>
-                <select id="networkSelect">
-                    <option value="mainnet">Mainnet</option>
-                    <option value="testnet4">Testnet4</option>
-                    <option value="regtest">Regtest (Testing)</option>
-                </select>
+            <div class="backup-option" id="segwitBackupOption">
+                <label>
+                    <input type="checkbox" id="segwitBackupCheckbox" autocomplete="off">
+                    <div>
+                        <strong>Separate Backup Key</strong> (Experimental, test networks only)
+                        <div class="info">
+                            You also get a file with a second key. With it you can take the coins back, for
+                            example if the bill is lost. The transaction then shows which key was used: a strong
+                            hint of who spent them, not proof. Other wallets show 0, so the recipient needs
+                            this site.
+                        </div>
+                    </div>
+                </label>
             </div>
 
             <button class="generate-btn" id="generateBtn" onclick="generateWallet()">
@@ -490,6 +513,9 @@
                     <button class="download-btn" id="downloadBillKeyBtn" onclick="downloadBillKey()" aria-describedby="billKeyNote" style="display: none;">
                         Download Backup
                     </button>
+                    <button class="download-btn" id="downloadSegwitBackupBtn" onclick="downloadSegwitBackup()" aria-describedby="segwitBackupNote" style="background: var(--btc-orange); display: none;">
+                        Download Backup Key
+                    </button>
                     <button class="new-btn" onclick="generateWallet()">
                         Generate Another
                     </button>
@@ -498,6 +524,12 @@
                     The backup is a copy of the bill's key. Whoever has the file can take the coins
                     until the recipient moves them. Move it somewhere safe: the Downloads folder is often
                     copied to a cloud service.
+                </p>
+                <p class="bill-key-note" id="segwitBackupNote" style="display: none;">
+                    <strong>Download the backup key now: this page does not show it.</strong> Whoever has the
+                    file can take the coins until the recipient moves them, so move it out of the Downloads
+                    folder to somewhere safe. To take the coins back, import it on the
+                    <a href="recover.html" style="color: var(--btc-orange);">Backup Recovery page</a>.
                 </p>
             </div>
 
@@ -575,6 +607,7 @@
             if (!serverMode) {
                 const regtestOpt = document.querySelector('#networkSelect option[value="regtest"]');
                 if (regtestOpt) regtestOpt.remove();
+                updateSegwitBackupOption();
                 // Hide faucet link
                 document.querySelectorAll('.nav-links a').forEach(a => {
                     if (a.href.includes('faucet')) a.style.display = 'none';
@@ -582,8 +615,26 @@
             }
         })();
 
+        // A SegWit bill with a separate backup key must not hold real bitcoin yet
+        // (plans/PLAN-segwit-backup-key.md, step 5), so mainnet is not in this list.
+        const SEGWIT_BACKUP_NETWORKS = ['testnet4', 'regtest'];
+
+        // Show the choice where it exists. It is cleared by every change of type or network.
+        let segwitBackupChoice = '';
+        function updateSegwitBackupOption() {
+            const network = document.getElementById('networkSelect').value;
+            const choice = `${currentType} ${network}`;
+            if (choice !== segwitBackupChoice) document.getElementById('segwitBackupCheckbox').checked = false;
+            segwitBackupChoice = choice;
+            document.getElementById('segwitBackupOption').classList.toggle(
+                'visible', currentType === 'segwit' && SEGWIT_BACKUP_NETWORKS.includes(network));
+        }
+        document.getElementById('networkSelect').addEventListener('change', updateSegwitBackupOption);
+        window.addEventListener('pageshow', updateSegwitBackupOption); // a browser can restore the network
+
         function selectType(type) {
             currentType = type;
+            updateSegwitBackupOption();
             document.getElementById('optSegwit').classList.toggle('selected', type === 'segwit');
             document.getElementById('optTaproot').classList.toggle('selected', type === 'taproot');
             document.getElementById('backupOption').classList.toggle('visible', type === 'taproot');
@@ -604,15 +655,37 @@
             const addressType = currentType;
             const backup = document.getElementById('backupCheckbox').checked;
             const network = document.getElementById('networkSelect').value;
+            const segwitBackup = document.getElementById('segwitBackupCheckbox').checked;
             let holdMs = 0;
 
             try {
+                if (segwitBackup && (addressType !== 'segwit' || !SEGWIT_BACKUP_NETWORKS.includes(network))) {
+                    throw new Error('A bill with a separate backup key can only be made for a test network. ' +
+                        'Reload the page and try again.');
+                }
+
                 // No key is made before the bill can be drawn.
                 const billTemplateImg = await billPictureOrFail();
 
                 // Generate wallet client-side using JS crypto
                 let wallet;
-                if (addressType === 'segwit') {
+                if (segwitBackup) {
+                    const sb = BitcoinCrypto.generateSegwitBackupAddress(network);
+                    wallet = {
+                        type: BitcoinCrypto.SEGWIT_BACKUP_TYPE,
+                        address: sb.address,
+                        private_key_hex: sb.private_key_hex,
+                        private_key_wif: sb.private_key_wif,
+                        has_backup: false,  // means the Taproot kind
+                        // The backup key is kept and shown nowhere else.
+                        backup_file: BitcoinCrypto.buildSegwitBackupFile(
+                            BitcoinCrypto.hexToBytes(sb.backup_private_key_hex),
+                            BitcoinCrypto.hexToBytes(sb.public_key_hex), network),
+                    };
+                    if (wallet.backup_file.address !== wallet.address) {
+                        throw new Error('The backup file does not fit the bill.');
+                    }
+                } else if (addressType === 'segwit') {
                     const sw = BitcoinCrypto.generateSegwitAddress(network);
                     wallet = {
                         type: 'segwit_p2wpkh',
@@ -661,7 +734,8 @@
 
                 // Generate bill image client-side
                 const billImageDataUrl = BillGenerator.generateBillDataURL(
-                    billTemplateImg, wallet.address, billWif, addressType, isTweaked, network
+                    billTemplateImg, wallet.address, billWif,
+                    segwitBackup ? wallet.type : addressType, isTweaked, network
                 );
 
                 currentWallet = { wallet, network, bill_image: billImageDataUrl, is_tweaked: isTweaked };
@@ -691,7 +765,9 @@
             let html = '';
 
             html += detailRow('Address', wallet.address);
-            html += detailRow('Address Type', wallet.type === 'taproot_p2tr' ? 'Taproot (P2TR)' : 'SegWit (P2WPKH)');
+            const isSegwitBackup = wallet.type === BitcoinCrypto.SEGWIT_BACKUP_TYPE;
+            html += detailRow('Address Type', wallet.type === 'taproot_p2tr' ? 'Taproot (P2TR)'
+                : isSegwitBackup ? 'SegWit (backup key)' : 'SegWit (P2WPKH)');
 
             if (wallet.type === 'taproot_p2tr' && wallet.has_backup) {
                 // Taproot WITH backup: bill has the tweaked WIF
@@ -735,6 +811,10 @@
             const isSegwit = wallet.type === 'segwit_p2wpkh';
             document.getElementById('downloadBillKeyBtn').style.display = isSegwit ? 'inline-flex' : 'none';
             document.getElementById('billKeyNote').style.display = isSegwit ? 'block' : 'none';
+
+            // With a separate backup key, a copy of the bill's key would blur who spent the coins
+            document.getElementById('downloadSegwitBackupBtn').style.display = isSegwitBackup ? 'inline-flex' : 'none';
+            document.getElementById('segwitBackupNote').style.display = isSegwitBackup ? 'block' : 'none';
 
             // Show results
             document.getElementById('results').classList.add('visible');
@@ -807,6 +887,26 @@
             const link = document.createElement('a');
             link.href = URL.createObjectURL(blob);
             link.download = `bill_private_key_${wallet.address.substring(0, 12)}${suffix}.json`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(link.href);
+        }
+
+        // The backup key of a SegWit bill that has one, for the recover page.
+        function downloadSegwitBackup() {
+            if (!currentWallet) return;
+            const wallet = currentWallet.wallet;
+            if (wallet.type !== BitcoinCrypto.SEGWIT_BACKUP_TYPE) return;
+
+            // A second copy gets its own name, as above.
+            currentWallet.keyCopies = (currentWallet.keyCopies || 0) + 1;
+            const suffix = currentWallet.keyCopies > 1 ? `_${currentWallet.keyCopies}` : '';
+
+            const blob = new Blob([JSON.stringify(wallet.backup_file, null, 2)], { type: 'application/json' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = BitcoinCrypto.segwitBackupFileName(wallet.address).replace(/\.json$/, `${suffix}.json`);
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);

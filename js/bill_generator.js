@@ -30,6 +30,20 @@ const BANNER_TEXT_COLOR  = 'rgb(0, 161, 210)';
 const BANNER_LEFT_BOX   = { x1: 1082, y1: 305, x2: 1225, y2: 339 };
 const BANNER_RIGHT_BOX  = { x1: 1326, y1: 305, x2: 1425, y2: 339 };
 
+// Printed only on a SegWit bill with a separate backup key. The sweep page asks for the first
+// line in exactly these words. Everything about its look is here.
+// Sizes are pixels of the bill; 30 px is 7 pt when the bill is printed 156 mm wide.
+const SEGWIT_BACKUP_NOTE = {
+    box: { x1: 1517, y1: 408, x2: 1817, y2: 516 },  // centred below "SPEND & WITHDRAW PRIVATE KEY"
+    color: 'rgb(30, 30, 30)',
+    fontFamily: 'Arial, Helvetica, sans-serif',
+    lines: [
+        { text: 'SegWit (backup key)', style: 'bold', size: 30 },
+        { text: 'Scan to take the coins.', style: '', size: 28 },
+        { text: 'Other wallets show 0.', style: '', size: 28 },
+    ],
+};
+
 
 // ============================================================
 // Font helpers
@@ -45,14 +59,15 @@ const BANNER_RIGHT_BOX  = { x1: 1326, y1: 305, x2: 1425, y2: 339 };
  * @param {number} maxHeight
  * @param {number} startSize
  * @param {string} fontFamily
+ * @param {string} [style] - e.g. "bold", so that the text is measured as it is drawn
  * @returns {{ font: string, width: number, height: number, size: number }}
  */
-function _fitFontToBox(ctx, text, maxWidth, maxHeight, startSize, fontFamily) {
+function _fitFontToBox(ctx, text, maxWidth, maxHeight, startSize, fontFamily, style) {
     if (startSize === undefined) startSize = 36;
     if (fontFamily === undefined) fontFamily = '"Courier New", monospace';
 
     for (let size = startSize; size > 5; size--) {
-        const font = `${size}px ${fontFamily}`;
+        const font = `${style || ''} ${size}px ${fontFamily}`.trim();
         ctx.font = font;
         const metrics = ctx.measureText(text);
         const tw = metrics.width;
@@ -93,7 +108,7 @@ function _addressQrText(address) {
  * @param {HTMLImageElement} templateImg - Pre-loaded bill template image
  * @param {string} address - Bitcoin address (bc1q... or bc1p...)
  * @param {string} privateKeyWif - WIF-encoded private key
- * @param {string} addressType - "segwit" or "taproot"
+ * @param {string} addressType - "segwit", "taproot" or "segwit_backup"
  * @param {boolean} isTweaked - If true, add "(tweaked)" labels
  * @param {string} network - "mainnet", "testnet4", or "regtest"
  */
@@ -200,6 +215,21 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
     }
 
     // ------------------------------------------------------------------
+    // 2c. The kind of bill, for a SegWit bill with a separate backup key
+    // ------------------------------------------------------------------
+    if (addressType === 'segwit_backup') {
+        const { box, color, fontFamily, lines } = SEGWIT_BACKUP_NOTE;
+        const lineH = (box.y2 - box.y1) / lines.length;
+        ctx.fillStyle = color;
+        lines.forEach(({ text, style, size }, i) => {
+            const fit = _fitFontToBox(ctx, text, box.x2 - box.x1, lineH, size, fontFamily, style);
+            ctx.font = fit.font;
+            const textX = (box.x1 + box.x2 - ctx.measureText(text).width) / 2;
+            ctx.fillText(text, textX, box.y1 + i * lineH + (lineH + fit.size * 0.8) / 2);
+        });
+    }
+
+    // ------------------------------------------------------------------
     // 3. Private key text — orange strip above the dollar box and QR
     // ------------------------------------------------------------------
     {
@@ -242,17 +272,19 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
 
     // ------------------------------------------------------------------
     // 4. Address text — bottom white band (801×58)
-    //    Use condensed font for Taproot (longer addresses)
+    //    Use condensed font for the longer addresses, of 62 characters and more
     // ------------------------------------------------------------------
     {
         const { x1, y1, x2, y2 } = ADDRESS_TEXT_BOX;
         const tw = x2 - x1;
         const th = y2 - y1;
-        // Use condensed for taproot, regular mono for segwit
-        const addrFontFamily = addressType === 'taproot'
+        // Use condensed for taproot and segwit_backup, regular mono for segwit
+        const addrFontFamily = addressType === 'taproot' || addressType === 'segwit_backup'
             ? '"Arial Narrow", "Helvetica Neue", Arial, sans-serif'
             : '"Courier New", monospace';
-        const fit = _fitFontToBox(ctx, address, tw, th, 36, addrFontFamily);
+        // The longest address keeps a margin to the edges of the white band
+        const margin = addressType === 'segwit_backup' ? 24 : 0;
+        const fit = _fitFontToBox(ctx, address, tw - margin, th, 36, addrFontFamily);
 
         ctx.fillStyle = 'rgb(30, 30, 30)';
         ctx.font = fit.font;
@@ -332,7 +364,7 @@ function buildSweepQrContent(privateKeyWif, network, addressType, isTweaked, swe
  * @param {HTMLImageElement} templateImg - Pre-loaded bill template image
  * @param {string} address - Bitcoin address
  * @param {string} privateKeyWif - WIF-encoded private key
- * @param {string} addressType - "segwit" or "taproot"
+ * @param {string} addressType - "segwit", "taproot" or "segwit_backup"
  * @param {boolean} isTweaked - If true, add "(tweaked)" labels
  * @param {string} network - "mainnet", "testnet4", or "regtest"
  * @returns {string} Data URL of the bill image (PNG)

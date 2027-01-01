@@ -113,18 +113,25 @@ When generating a Taproot address, you can optionally enable a **backup recovery
 
 ### SegWit Backup
 
-A SegWit bill has no second key. **Download Backup** saves `bill_private_key_<start of the address>.json`, a copy of the bill's key with its address and network.
+An ordinary SegWit bill has no second key. **Download Backup** saves `bill_private_key_<start of the address>.json`, a copy of the bill's key with its address and network.
 
 - **Whoever has the file can take the coins** until the recipient moves them. Move it somewhere safe: the Downloads folder is often copied to a cloud service.
 - **To get the coins back**: enter the key from the file on the sweep page, not the recover page, and choose SegWit and the network from the file.
 
-### SegWit Backup Key (in preparation)
+### SegWit Backup Key (experimental, test networks only)
 
-A SegWit bill with a separate backup key. No page makes one yet; the sweep and recover pages already handle it.
+A SegWit bill with a separate backup key. To make one, choose SegWit and a test network, then tick **Separate Backup Key**. The sweep and recover pages handle it.
 
-- **The bill** opens with the sweep page, type `segwit_backup`. Its address differs from the usual SegWit address of the same key, so other wallets show 0.
-- **The backup file**, `segwit_backup_key_<start of the address>.json`, holds the backup key and not the bill's key. Import it on the recover page. Whoever has the file can take the coins.
-- **Which key spent the coins** shows in the transaction: each input's witness has two items for the bill's key, and three, the middle one empty, for the backup key. This is a strong hint, not proof: the backup key can be computed from the bill's key.
+- **The bill** says "SegWit (backup key)" and opens with the sweep page, type `segwit_backup`. Its address differs from the usual SegWit address of the same key, so other wallets show 0.
+- **The backup file**, `segwit_backup_key_<start of the address>.json`, holds the backup key and not the bill's key. Save it with **Download Backup Key**; the page does not show the key. Import it on the recover page. Whoever has the file can take the coins.
+- **Which key spent the coins** shows in the transaction. Open it in a block explorer, show its details and count the items in the witness of each input:
+
+  | Items | Spent with |
+  |---|---|
+  | two: signature, script | the bill's key: the recipient, or a giver who kept a copy |
+  | three: signature, an empty item, script | the backup key: the giver, or somebody with the backup file |
+
+  This is a strong hint, not proof: the bill's key also suffices to compute the backup key.
 
 ### Networks
 
