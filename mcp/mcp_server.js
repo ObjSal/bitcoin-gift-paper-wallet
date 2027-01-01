@@ -942,12 +942,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // Estimate vsize and fee (add 31 vB for P2WPKH tip output if tipping)
         const nInputs = utxos.length;
         const tipExtra = tipSat > 0 ? 31 : 0;
-        let vsize;
-        if (addressType === 'segwit') {
-            vsize = 11 + nInputs * 69 + 31 + tipExtra;
-        } else {
-            vsize = 11 + nInputs * 58 + 43 + tipExtra;
-        }
+        // Output: 8 bytes amount, 1 byte length, then the script of the destination
+        const destOutput = 9 + BitcoinCrypto._addressToScriptpubkey(destination).length;
+        const vsize = 11 + nInputs * (addressType === 'segwit' ? 69 : 58) + destOutput + tipExtra;
         const feeSat     = Math.ceil(vsize * feeRate);
         const sendSat    = totalSat - feeSat - tipSat;
 

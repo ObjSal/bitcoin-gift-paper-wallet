@@ -10,6 +10,8 @@
  *   Tests 5 to 8: several coins (SegWit, Taproot without and with a backup key,
  *           recovery), each address filled and emptied twice
  *   Test 9: check_all_balances across all regtest wallets
+ *   Tests 10 to 12: the fee rate of a sweep (SegWit, Taproot without and with a backup key)
+ *           to each kind of address, read from the node
  *
  * Requires: Bitcoin Core (bitcoind + bitcoin-cli) in PATH, npm install in mcp/.
  *
@@ -22,17 +24,18 @@
 const fs    = require('fs');
 const path  = require('path');
 const http  = require('http');
-const { execSync, spawn } = require('child_process');
+const { execFileSync, execSync, spawn } = require('child_process');
 
 const SDK_ROOT = path.join(__dirname, '..', 'mcp', 'node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'cjs');
 const { Client }               = require(path.join(SDK_ROOT, 'client', 'index.js'));
 const { StdioClientTransport } = require(path.join(SDK_ROOT, 'client', 'stdio.js'));
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
+const BitcoinCrypto = require(path.join(PROJECT_ROOT, 'js', 'bitcoin_crypto.js'));
 const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 9;
+const EXPECTED_TESTS = 12;
 
 let passed = 0;
 let failed = 0;
@@ -440,12 +443,12 @@ async function main() {
 
         // ── Tests 5 to 8: several coins, each address used twice ──────────
 
-        // The size of a transaction with n coins and one output, in vB.
+        // The size counted for n coins and one output to a bc1q address, in vB. Recovery counts the longest kind.
         const COIN = 30_000_000;
         const kinds = {
             segwit:          { type: 'segwit', vsize: n => 11 + n * 69 + 31 },
-            taproot:         { type: 'taproot_untweaked', vsize: n => 11 + n * 58 + 43 },
-            taproot_tweaked: { type: 'taproot_tweaked', vsize: n => 11 + n * 58 + 43 },
+            taproot:         { type: 'taproot_untweaked', vsize: n => 11 + n * 58 + 31 },
+            taproot_tweaked: { type: 'taproot_tweaked', vsize: n => 11 + n * 58 + 31 },
             recovery:        { type: 'taproot_script_path', vsize: n => 11 + n * 107 + 43 },
         };
         const coinsAt = async address => (await httpPost(`${baseUrl}/api/utxos`,
@@ -501,6 +504,61 @@ async function main() {
             console.log(`  Found ${r.total_wallets} regtest wallets, total: ${r.total_balance_sats} sats`);
             pass(`check_all_balances (${r.total_wallets} regtest wallets)`);
         } catch (e) { fail('check_all_balances (regtest)', e.message); }
+
+        // ── Tests 10 to 12: the fee rate, for each kind of destination ────
+
+        const node = (...command) => execFileSync('bitcoin-cli', ['-regtest', '-rpcport=18443',
+            '-rpcuser=test', '-rpcpassword=test', ...command], { encoding: 'utf8' }).trim();
+        const bills = {
+            segwit: () => BitcoinCrypto.generateSegwitAddress('regtest'),
+            taproot_untweaked: () => BitcoinCrypto.generateTaprootAddress('regtest'),
+            taproot_tweaked: () => {
+                const made = BitcoinCrypto.generateTaprootAddress('regtest', true);
+                return { address: made.address, private_key_wif: BitcoinCrypto.privateKeyToWif(
+                    BitcoinCrypto.hexToBytes(made.tweaked_private_key_hex), true, 'regtest') };
+            },
+        };
+        const destinations = {
+            witness_v0_keyhash: () => BitcoinCrypto.generateSegwitAddress('regtest').address,
+            witness_v1_taproot: () => BitcoinCrypto.generateTaprootAddress('regtest').address,
+            witness_v0_scripthash: () => BitcoinCrypto.generateSegwitBackupAddress('regtest').address,
+        };
+        for (const [type, makeBill] of Object.entries(bills)) {
+            const wrong = [];
+            console.log(`\n--- Fee rate: ${type} ---`);
+            for (const [script, makeDestination] of Object.entries(destinations)) {
+                // At 1 sat/vB, the lowest rate the node relays, a fee that is too low is refused.
+                for (const [count, rate] of [[1, 1], [2, 1], [1, 7], [2, 7]]) {
+                    const label = `${script}, ${count} coins, ${rate} sat/vB`;
+                    try {
+                        const bill = makeBill();
+                        const destination = makeDestination();
+                        for (let i = 0; i < count; i++) {
+                            await httpPost(`${baseUrl}/api/faucet`, { address: bill.address, amount: COIN / 1e8 });
+                        }
+                        const answer = await client.callTool({ name: 'sweep_wallet', arguments: {
+                            wif: bill.private_key_wif, destination, fee_rate: rate, network: 'regtest',
+                            tip_percent: count === 1 ? 0 : 0.99 } });
+                        assert(!answer.isError, 'the node refused it');
+                        const sent = JSON.parse(answer.content[0].text);
+                        assert(sent.status === 'broadcast' && sent.address_type === type, 'not sent');
+
+                        // The rest is read from the block.
+                        const tx = JSON.parse(node('getrawtransaction', sent.txid, '1', node('getbestblockhash')));
+                        assert(tx.vin.length === count && tx.vout.length === count, 'other coins or outputs');
+                        assert(tx.vout[0].scriptPubKey.type === script
+                            && tx.vout[0].scriptPubKey.address === destination, 'another destination');
+                        const fee = COIN * count - tx.vout.reduce((sum, o) => sum + Math.round(o.value * 1e8), 0);
+                        assert(fee === sent.fee_sats, `paid ${fee}, reported ${sent.fee_sats}`);
+                        assert(fee >= tx.vsize * rate, `${(fee / tx.vsize).toFixed(2)} sat/vB paid`);
+                        const over = fee / rate - tx.vsize;
+                        assert(over <= 1 + 2 * count, `counted ${over} vB more than the real size`);
+                    } catch (e) { wrong.push(`${label}: ${e.message}`); }
+                }
+            }
+            if (wrong.length) fail(`fee rate: ${type}`, wrong.join('; '));
+            else pass(`fee rate: ${type}, to 3 kinds of address`);
+        }
 
     } finally {
         // Cleanup generated files
