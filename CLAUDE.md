@@ -8,7 +8,8 @@ All of it runs in the browser. `main` is the live site: https://byteapps.com/bit
 - `js/` — the real code: `bitcoin_crypto.js`, `qr_generator.js`, `bill_generator.js`. No dependencies.
 - `mcp/mcp_server.js` — the Claude Desktop tool, released as a `.mcpb` bundle (`mcp/build.sh`). It uses the same `js/` files.
 - `server/server.py` — a local server with a throwaway regtest node, for tests and for trying the pages. Not part of the site.
-- `mcp/mcp_server.py`, the other files in `server/` — a second version in Python. To be removed: `plans/PLAN-python-cleanup.md`.
+- `server/bitcoin_crypto.py` — a second implementation in Python that checks the JavaScript, for tests only. Its path must not change:
+  the document below imports it.
 - `docs/broken_private_key_qr.md` — how owners of bills with an old bug get their coins. It must stay correct and online.
 
 ## What must never break
