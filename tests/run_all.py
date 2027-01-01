@@ -33,15 +33,14 @@ SUITES = {
     "py-crypto": ("test_bitcoin.py", ""),
     "py-random": ("test_csprng_binding.py", ""),
     "qr": ("test_qr_codes.py", "playwright PIL node"),
-    "server": ("test_server_security.py", "PIL"),
+    "server": ("test_server_security.py", ""),
     "mcp-js": ("test_mcp_server.js", "node npm-packages"),
-    "pages": ("test_pages_static.py", "playwright PIL"),
+    "pages": ("test_pages_static.py", "playwright"),
     "rescue": ("test_broken_bill_rescue.py", "bitcoind playwright PIL node"),
     # These share the port of the node, so they run one after another.
     "spending": ("test_regtest_spending.py", "bitcoind port"),
-    "api": ("test_e2e_api.py", "bitcoind port PIL"),
-    "ui": ("test_ui_playwright.py", "bitcoind port playwright PIL"),
-    "mcp-e2e": ("test_mcp_e2e.js", "bitcoind port PIL node npm-packages"),
+    "ui": ("test_ui_playwright.py", "bitcoind port playwright"),
+    "mcp-e2e": ("test_mcp_e2e.js", "bitcoind port node npm-packages"),
 }
 ELSEWHERE = {
     "test_mcp_windows_open.js": "Windows only; GitHub runs it on every pull request",

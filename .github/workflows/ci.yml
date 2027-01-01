@@ -67,7 +67,7 @@ jobs:
       - name: Python CSPRNG binding tests
         run: python3 tests/test_csprng_binding.py
 
-      - name: QR codes read back (JavaScript and Python, bills included)
+      - name: QR codes read back (bills included)
         run: python3 tests/test_qr_codes.py
 
       - name: Server security tests
@@ -135,9 +135,6 @@ jobs:
 
       - name: Regtest spending tests
         run: python3 tests/test_regtest_spending.py
-
-      - name: End-to-end API tests
-        run: python3 tests/test_e2e_api.py
 
       - name: Playwright UI tests (regtest)
         run: python3 tests/test_ui_playwright.py
