@@ -146,6 +146,8 @@ Skipped in CI (needs a funded private key outside CI): `tests/test_ui_playwright
 
 No CI test contacts `mempool.space`: the Pages and MCP server tests use canned responses, and the regtest suites use a local Bitcoin Core node.
 
+**All suites with one command:** `python3 tests/run_all.py` prints one table; `--list` shows what runs on your computer and `--only qr,pages` picks some. On a fresh Ubuntu 24.04 machine (x86_64), such as a Claude cloud session, `scripts/cloud-setup.sh` installs everything they need. Every test file must be listed in `tests/run_all.py`, or it refuses to start.
+
 ```bash
 # JavaScript crypto tests (browser UI)
 open tests/test_bitcoin_crypto.html
@@ -373,6 +375,7 @@ mcp/
 tests/
     test_bitcoin_crypto.html        # In-browser JS test suite
     run_js_crypto_tests.py          # Playwright runner that fails CI on JS suite failure
+    run_all.py                      # Runs every suite and prints one table
     test_bitcoin.py                 # Python crypto unit tests
     test_qr_codes.py                # QR codes read back, JS and Python, bills included
     qr_reader.py                    # The reader: runs vendor/jsQR.js in Node
