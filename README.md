@@ -154,6 +154,9 @@ python3 tests/run_js_crypto_tests.py
 # Python crypto unit tests
 python3 tests/test_bitcoin.py
 
+# QR codes read back by an independent reader, bills included (requires Node, Pillow, Playwright)
+python3 tests/test_qr_codes.py
+
 # Local server security hardening checks
 python3 tests/test_server_security.py
 
@@ -366,6 +369,10 @@ tests/
     test_bitcoin_crypto.html        # In-browser JS test suite
     run_js_crypto_tests.py          # Playwright runner that fails CI on JS suite failure
     test_bitcoin.py                 # Python crypto unit tests
+    test_qr_codes.py                # QR codes read back, JS and Python, bills included
+    qr_reader.py                    # The reader: runs vendor/jsQR.js in Node
+    fixtures/                       # QR digests made with the qrcode package, and their script
+    vendor/                         # jsQR 1.4.0 (Apache-2.0), used by tests only
     test_server_security.py         # Local server bind/CORS/CSP checks
     test_pages_static.py            # GitHub Pages static-site simulation
     test_regtest_spending.py        # On-chain spending tests

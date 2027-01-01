@@ -5,6 +5,7 @@ Takes the template bill image and overlays Bitcoin address/key text and QR codes
 
 import io
 import os
+import re
 import base64
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFont
@@ -124,6 +125,19 @@ def _fit_font_to_box(draw, text, box_w, box_h, start_size=36, font_paths=None):
 
 
 # ============================================================
+# QR code content
+# ============================================================
+
+def _address_qr_text(address):
+    """Text for the address QR code. A bech32 address means the same in capitals,
+    and its QR code is then smaller. Anything else is case-sensitive.
+    """
+    if re.fullmatch(r"(bc1|tb1|bcrt1)[0-9a-z]+", address):
+        return address.upper()
+    return address
+
+
+# ============================================================
 # Main generator
 # ============================================================
 
@@ -188,7 +202,7 @@ def generate_bill_image(address, private_key_wif, address_type="taproot",
     box_w = ax2 - ax1
     box_h = ay2 - ay1
     qr_side = min(box_w, box_h)
-    addr_qr = generate_qr_image(address, size=qr_side, ec_level=EC_M)
+    addr_qr = generate_qr_image(_address_qr_text(address), size=qr_side, ec_level=EC_M)
     # Centre the square QR in the box
     paste_x = ax1 + (box_w - qr_side) // 2
     paste_y = ay1 + (box_h - qr_side) // 2

@@ -70,6 +70,19 @@ function _fitFontToBox(ctx, text, maxWidth, maxHeight, startSize, fontFamily) {
 
 
 // ============================================================
+// QR code content
+// ============================================================
+
+/**
+ * Text for the address QR code. A bech32 address means the same in capitals,
+ * and its QR code is then smaller. Anything else is case-sensitive.
+ */
+function _addressQrText(address) {
+    return /^(bc1|tb1|bcrt1)[0-9a-z]+$/.test(address) ? address.toUpperCase() : address;
+}
+
+
+// ============================================================
 // Main generator
 // ============================================================
 
@@ -144,7 +157,7 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
         const boxW = x2 - x1;
         const boxH = y2 - y1;
         const qrSide = Math.min(boxW, boxH);
-        const matrix = QRGenerator.generateQR(address, QRGenerator.EC_M);
+        const matrix = QRGenerator.generateQR(_addressQrText(address), QRGenerator.EC_M);
         const pasteX = x1 + Math.floor((boxW - qrSide) / 2);
         const pasteY = y1 + Math.floor((boxH - qrSide) / 2);
         const moduleSize = qrSide / (matrix.length + 4); // +4 for 2-module border each side

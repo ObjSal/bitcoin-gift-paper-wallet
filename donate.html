@@ -236,7 +236,8 @@
         // This enables Strike, BlueWallet, and all BIP21-compatible wallets
         // to open their send screen directly when scanning
         (function() {
-            const dataUrl = QRGenerator.generateQRDataURL(BIP21_URI, 250);
+            // In capitals (the same for a bech32 address) the code is smaller.
+            const dataUrl = QRGenerator.generateQRDataURL(BIP21_URI.toUpperCase(), 250);
             const link = document.createElement('a');
             link.href = BIP21_URI;
             const img = document.createElement('img');
