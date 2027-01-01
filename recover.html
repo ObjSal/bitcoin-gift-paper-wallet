@@ -296,6 +296,8 @@
 
         .hidden { display: none; }
 
+        #importStatus { white-space: nowrap; }
+
         .spinner {
             display: inline-block;
             width: 18px;
@@ -399,6 +401,7 @@
             lost their bill or you need to reclaim the funds.
             <span style="display: block; margin-top: 0.6rem;">For a SegWit bill (address starts with bc1q) whose backup file is named "bill_private_key_...", open the file, copy the key, and paste it on the
             <a href="sweep.html" style="color: var(--btc-orange);">sweep page</a>.</span>
+            <span style="display: block; margin-top: 0.6rem;">If the name starts with "segwit_backup_key_", import the file here. There is nothing to type.</span>
         </div>
 
         <!-- Step 1: Enter backup key + internal pubkey -->
@@ -711,8 +714,9 @@
                 parts.push('This is the backup of a SegWit bill. Open the file in a text editor, ' +
                     'copy the key after "bill_private_key_wif", and paste it on the ', link, '.');
             } else {
-                parts.push('This is not a backup recovery file. Choose the file whose name starts ' +
-                    'with "backup_recovery_", or type the two values below.');
+                parts.push('This is not a backup file that this page can read. Choose the file whose name ' +
+                    'starts with "backup_recovery_" (Taproot) or "segwit_backup_key_" (SegWit with a ' +
+                    'backup key). For a Taproot bill you can also type the two values below.');
             }
             // Shown empty first: screen readers announce text that arrives in a visible alert.
             box.replaceChildren();
@@ -731,7 +735,8 @@
             }
             const select = document.getElementById('networkSelect');
             if (!select.querySelector('option[value="' + bill.network + '"]')) {
-                showImportProblem(false, 'This bill is for regtest, which needs the local server.');
+                showImportProblem(false, 'This bill is for regtest, a local test network. Open this page from the ' +
+                    'local test server, then import the file again.');
                 return;
             }
             reset();

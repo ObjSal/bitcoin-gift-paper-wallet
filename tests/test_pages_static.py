@@ -515,8 +515,9 @@ def test_recover_page_refuses_other_files(site):
     """A file without the backup key changes nothing; a Taproot backup still fills the fields."""
     segwit = ("This is the backup of a SegWit bill. Open the file in a text editor, copy the key "
               'after "bill_private_key_wif", and paste it on the sweep page.')
-    other = ("This is not a backup recovery file. Choose the file whose name starts with "
-             '"backup_recovery_", or type the two values below.')
+    other = ('This is not a backup file that this page can read. Choose the file whose name starts with '
+             '"backup_recovery_" (Taproot) or "segwit_backup_key_" (SegWit with a backup key). '
+             'For a Taproot bill you can also type the two values below.')
     with site.page() as page, tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
         generate(page, site.base, "segwit", network="testnet4")
@@ -580,7 +581,8 @@ def test_recover_page_sends_segwit_bills_to_the_sweep_page(site):
         assert line.count() == 1 and line.inner_text().strip().startswith("For the gift giver only.")
         assert line.inner_text().strip().endswith(
             'For a SegWit bill (address starts with bc1q) whose backup file is named '
-            '"bill_private_key_...", open the file, copy the key, and paste it on the sweep page.')
+            '"bill_private_key_...", open the file, copy the key, and paste it on the sweep page.'
+            '\nIf the name starts with "segwit_backup_key_", import the file here. There is nothing to type.')
         assert line.bounding_box()["y"] < page.locator("#cardStep1").bounding_box()["y"]
         line.locator("a").click()
         page.wait_for_url(f"{site.base}/sweep.html")
@@ -864,7 +866,8 @@ def test_typed_key_offers_the_other_address(site):
         page.wait_for_function("a => document.getElementById('derivedAddress').textContent === a",
                                arg=bill["address"])
         page.wait_for_selector("#errorBox:not(.hidden)")
-        assert "No UTXOs found" in page.inner_text("#errorBox") and not offer.is_visible()
+        said = page.inner_text("#errorBox")
+        assert "No coins at either address" in said and "no backup key" not in said and not offer.is_visible()
 
         # A link says which kind it is, so there is nothing to offer.
         page.goto(bill_link(site, bill, kind="segwit"))
@@ -921,9 +924,9 @@ def test_wrong_kind_of_key_is_refused(site):
             page.click("#btnDerive")
             page.click("#btnCheckBalance")
             page.click("#btnOtherAddress")
-            page.get_by_text(message, exact=True).wait_for()
+            page.get_by_text(message + ' Press "Start Over" to go back.', exact=True).wait_for()
             assert page.evaluate("() => state.addressType") == "segwit"
-            page.click("text=Start Over")
+            page.click("#cardStep2 button:has-text('Start Over')")
         asked = [url for _m, url, _b in site.mempool if bill["address"] in url]
         assert not asked and not site.broadcasts()
 
@@ -1036,7 +1039,8 @@ def test_changed_backup_file_is_refused(site):
                     refused({k: v for k, v in file.items() if k != field}, message(part))
             except Exception:
                 raise AssertionError(f"{field}, for the reason '{part}': not refused as expected") from None
-        refused(regtest_file, "This bill is for regtest, which needs the local server.")
+        refused(regtest_file, "This bill is for regtest, a local test network. Open this page from the "
+                              "local test server, then import the file again.")
 
         assert page.evaluate("() => window.__signed") == 0
         assert not [u for _m, u, _b in site.mempool if "/address/" in u or u.endswith("/tx")]
