@@ -38,6 +38,5 @@ generated-bills/
 .DS_Store
 Thumbs.db
 
-# Private companion — internal dev docs live in bitcoin-gift-paper-wallet-private (symlinked via its install.sh)
-CLAUDE.md
-.claude/
+# Private companion repository (its install.sh links this file here)
+.claude/launch.json
