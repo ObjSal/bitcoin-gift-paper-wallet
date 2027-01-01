@@ -37,6 +37,7 @@ SUITES = {
     "mcp-js": ("test_mcp_server.js", "node npm-packages"),
     "pages": ("test_pages_static.py", "playwright"),
     "rescue": ("test_broken_bill_rescue.py", "bitcoind playwright PIL node"),
+    "segwit-backup": ("test_segwit_backup_key.py", "bitcoind node"),
     # These share the port of the node, so they run one after another.
     "spending": ("test_regtest_spending.py", "bitcoind port"),
     "ui": ("test_ui_playwright.py", "bitcoind port playwright"),
@@ -115,9 +116,9 @@ def main():
     if args.list:
         for name in names:
             reason = missing(SUITES[name][1])
-            print(f"  {name:<10} {SUITES[name][0]:<30} {'SKIP: ' + reason if reason else 'runs'}")
+            print(f"  {name:<13} {SUITES[name][0]:<30} {'SKIP: ' + reason if reason else 'runs'}")
         for file, reason in ELSEWHERE.items():
-            print(f"  {'-':<10} {file:<30} not here: {reason}")
+            print(f"  {'-':<13} {file:<30} not here: {reason}")
         return 0
 
     LOGS.mkdir(exist_ok=True)
@@ -138,9 +139,9 @@ def main():
                 results += done if isinstance(done, list) else [done]
 
     results.sort(key=lambda r: names.index(r[0]))
-    print(f"{'Suite':<11}{'Result':<8}{'Time':>6}  Detail")
+    print(f"{'Suite':<14}{'Result':<8}{'Time':>6}  Detail")
     for name, result, detail, seconds in results:
-        print(f"{name:<11}{result:<8}{seconds:>5.0f}s  {detail}")
+        print(f"{name:<14}{result:<8}{seconds:>5.0f}s  {detail}")
     counts = {r: sum(x[1] == r for x in results) for r in ("PASS", "FAIL", "SKIP")}
     print(f"\n{counts['PASS']} passed, {counts['FAIL']} failed, {counts['SKIP']} skipped")
     return 1 if counts["FAIL"] or (args.require and counts["SKIP"]) else 0

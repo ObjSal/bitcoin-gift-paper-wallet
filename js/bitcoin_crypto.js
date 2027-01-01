@@ -1112,6 +1112,181 @@ function generateTaprootAddress(network, backupKey) {
 
 
 // ============================================================
+// SegWit bill with a separate backup key (P2WSH)
+//
+// plans/PLAN-segwit-backup-key.md holds the design. The text below, the order of the keys in
+// the script and the name of the type are the format: changing one loses the coins on a bill.
+// ============================================================
+
+const SEGWIT_BACKUP_TYPE = 'segwit_backup';
+const SEGWIT_BACKUP_HMAC_TEXT = 'bitcoin-gift-paper-wallet/segwit-backup/v1';
+
+/**
+ * Throw unless this is a usable private key: 32 raw bytes, in the range [1, N-1].
+ */
+function _checkPrivateKey(privkeyBytes) {
+    const k = privkeyBytes.length === 32 ? bytesToBigInt(privkeyBytes) : 0n;
+    if (k <= 0n || k >= N) throw new Error('Invalid private key');
+}
+
+/**
+ * Throw unless this is a compressed public key of a point on the curve.
+ */
+function _checkCompressedPubkey(pubkey) {
+    const valid = pubkey.length === 33 && (pubkey[0] === 0x02 || pubkey[0] === 0x03)
+        && _liftX(pubkey.slice(1)) !== null;
+    if (!valid) throw new Error('Invalid compressed public key');
+}
+
+/**
+ * The backup key of a bill's key, or null if it is 0, not below N, or the bill's key itself.
+ */
+function _computeSegwitBackupPrivkey(billPrivkeyBytes) {
+    const backupPrivkey = hmacSha256(billPrivkeyBytes, new TextEncoder().encode(SEGWIT_BACKUP_HMAC_TEXT));
+    const k = bytesToBigInt(backupPrivkey);
+    return k > 0n && k < N && k !== bytesToBigInt(billPrivkeyBytes) ? backupPrivkey : null;
+}
+
+/**
+ * Derive the backup private key from the bill's private key (32 raw bytes, not a WIF).
+ * Throws if this bill key has no backup key. There is no other derivation to try then.
+ */
+function deriveSegwitBackupPrivkey(billPrivkeyBytes) {
+    _checkPrivateKey(billPrivkeyBytes);
+    const backupPrivkey = _computeSegwitBackupPrivkey(billPrivkeyBytes);
+    if (backupPrivkey === null) throw new Error('This private key has no valid backup key');
+    return backupPrivkey;
+}
+
+/**
+ * Build the witness script: <bill key> CHECKSIG IFDUP NOTIF <backup key> CHECKSIG ENDIF
+ * In miniscript: or_d(pk(bill key),pk(backup key))
+ */
+function buildSegwitBackupScript(billPubkey, backupPubkey) {
+    _checkCompressedPubkey(billPubkey);
+    _checkCompressedPubkey(backupPubkey);
+    if (bytesToHex(billPubkey) === bytesToHex(backupPubkey)) {
+        throw new Error('The backup key is the same as the key of the bill');
+    }
+    return concatBytes(
+        new Uint8Array([0x21]), billPubkey, new Uint8Array([0xAC, 0x73, 0x64]),
+        new Uint8Array([0x21]), backupPubkey, new Uint8Array([0xAC, 0x68])
+    );
+}
+
+/**
+ * Derive the P2WSH address from the two compressed public keys.
+ */
+function deriveSegwitBackupAddress(billPubkey, backupPubkey, network) {
+    if (network === undefined) network = 'mainnet';
+    const script = buildSegwitBackupScript(billPubkey, backupPubkey);
+    const scriptHash = sha256(script);
+    const address = bech32Encode(_networkHrp(network), 0, Array.from(scriptHash), 'bech32');
+    // scriptPubKey = OP_0 (0x00) + PUSH32 (0x20) + SHA256(script)
+    const scriptpubkey = concatBytes(new Uint8Array([0x00, 0x20]), scriptHash);
+    return { address, billPubkey, backupPubkey, script, scriptpubkey };
+}
+
+/**
+ * Derive everything from the bill's private key (the sweep side). Adds backupPrivkey to the result.
+ */
+function deriveSegwitBackupFromBillKey(billPrivkeyBytes, network) {
+    const backupPrivkey = deriveSegwitBackupPrivkey(billPrivkeyBytes);
+    const derived = deriveSegwitBackupAddress(
+        privateKeyToPublicKey(billPrivkeyBytes, true), privateKeyToPublicKey(backupPrivkey, true), network);
+    return Object.assign(derived, { backupPrivkey });
+}
+
+/**
+ * Derive the address from the backup private key and the bill's public key (the recover side).
+ */
+function deriveSegwitBackupFromBackupKey(backupPrivkeyBytes, billPubkey, network) {
+    _checkPrivateKey(backupPrivkeyBytes);
+    return deriveSegwitBackupAddress(billPubkey, privateKeyToPublicKey(backupPrivkeyBytes, true), network);
+}
+
+/**
+ * Generate a SegWit address with a separate backup key.
+ */
+function generateSegwitBackupAddress(network) {
+    if (network === undefined) network = 'mainnet';
+    let privkey;
+    do {
+        privkey = generatePrivateKey();
+    } while (_computeSegwitBackupPrivkey(privkey) === null);
+    const derived = deriveSegwitBackupFromBillKey(privkey, network);
+
+    return {
+        address: derived.address,
+        private_key_wif: privateKeyToWif(privkey, true, network),
+        private_key_hex: bytesToHex(privkey),
+        public_key_hex: bytesToHex(derived.billPubkey),
+        backup_private_key_wif: privateKeyToWif(derived.backupPrivkey, true, network),
+        backup_private_key_hex: bytesToHex(derived.backupPrivkey),
+        backup_public_key_hex: bytesToHex(derived.backupPubkey),
+        script_hex: bytesToHex(derived.script),
+        type: SEGWIT_BACKUP_TYPE,
+    };
+}
+
+/**
+ * Checksum of an output descriptor (BIP380): the 8 characters after the "#".
+ */
+function descriptorChecksum(descriptor) {
+    const INPUT_CHARSET = '0123456789()[],\'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~'
+        + 'ijklmnopqrstuvwxyzABCDEFGH`#"\\ ';
+    const GEN = [0xf5dee51989n, 0xa9fdca3312n, 0x1bab10e32dn, 0x3706b1677an, 0x644d626ffdn];
+    const symbols = [];
+    let groups = [];
+    for (const c of descriptor) {
+        const v = INPUT_CHARSET.indexOf(c);
+        if (v === -1) throw new Error('Invalid character in descriptor');
+        symbols.push(v & 31);
+        groups.push(v >> 5);
+        if (groups.length === 3) {
+            symbols.push(groups[0] * 9 + groups[1] * 3 + groups[2]);
+            groups = [];
+        }
+    }
+    if (groups.length === 1) symbols.push(groups[0]);
+    if (groups.length === 2) symbols.push(groups[0] * 3 + groups[1]);
+
+    let chk = 1n;
+    for (const v of symbols.concat([0, 0, 0, 0, 0, 0, 0, 0])) {
+        const top = chk >> 35n;
+        chk = ((chk & 0x7ffffffffn) << 5n) ^ BigInt(v);
+        for (let i = 0; i < 5; i++) {
+            if ((top >> BigInt(i)) & 1n) chk ^= GEN[i];
+        }
+    }
+    chk ^= 1n;
+    return [0, 1, 2, 3, 4, 5, 6, 7].map(
+        i => BECH32_CHARSET[Number((chk >> BigInt(5 * (7 - i))) & 31n)]).join('');
+}
+
+/**
+ * Descriptor for Bitcoin Core with its checksum, public keys only: it can watch the address.
+ */
+function segwitBackupDescriptor(billPubkey, backupPubkey) {
+    buildSegwitBackupScript(billPubkey, backupPubkey); // checks both keys
+    const descriptor = `wsh(or_d(pk(${bytesToHex(billPubkey)}),pk(${bytesToHex(backupPubkey)})))`;
+    return `${descriptor}#${descriptorChecksum(descriptor)}`;
+}
+
+/**
+ * The same with the backup private key as a WIF: whoever has this text can spend the coins.
+ */
+function segwitBackupPrivateDescriptor(billPubkey, backupPrivkeyBytes, network) {
+    if (network === undefined) network = 'mainnet';
+    _networkHrp(network); // refuses an unknown network
+    deriveSegwitBackupFromBackupKey(backupPrivkeyBytes, billPubkey, network); // checks both keys
+    const wif = privateKeyToWif(backupPrivkeyBytes, true, network);
+    const descriptor = `wsh(or_d(pk(${bytesToHex(billPubkey)}),pk(${wif})))`;
+    return `${descriptor}#${descriptorChecksum(descriptor)}`;
+}
+
+
+// ============================================================
 // Verification utilities
 // ============================================================
 
@@ -1849,6 +2024,109 @@ function buildSignedTaprootScriptpathSweepTx(backupPrivkeyBytes, backupPubkeyX,
     return bytesToHex(concatBytes(...parts));
 }
 
+/**
+ * Largest possible vsize of a sweep of a SegWit bill with a backup key, for the fee.
+ * withBackupKey: false for the bill's key, true for the backup key
+ * outputAddresses: one per output; null for an address that is not known yet (counts as the longest)
+ */
+function segwitBackupSweepVsize(withBackupKey, nInputs, outputAddresses) {
+    // Without witness: version, number of inputs, inputs, number of outputs, outputs, locktime
+    let baseSize = 4 + _compactSize(nInputs).length + 41 * nInputs
+        + _compactSize(outputAddresses.length).length + 4;
+    for (const address of outputAddresses) {
+        const length = address === null ? 34 : _addressToScriptpubkey(address).length;
+        baseSize += 8 + 1 + length;
+    }
+    // Number of items, signature (DER with low S has at most 71 bytes, and 1 for the hash type),
+    // the empty item of the backup key, script. Each item has 1 byte for its length.
+    const witnessSize = 1 + (1 + 72) + (withBackupKey ? 1 : 0) + (1 + 73);
+    return Math.ceil((4 * baseSize + 2 + witnessSize * nInputs) / 4);
+}
+
+/**
+ * Build a fully signed sweep transaction of a SegWit bill with a backup key.
+ * privkeyBytes: the bill's key or the backup key. Throws before signing if it is neither.
+ * utxos: array of { txid: hex string, vout: number, value_sat: number }
+ */
+function buildSignedSegwitBackupSweepTx(privkeyBytes, billPubkey, backupPubkey,
+                                          utxos, destAddress, destValue, extraOutputs) {
+    const script = buildSegwitBackupScript(billPubkey, backupPubkey);
+    _checkPrivateKey(privkeyBytes);
+    const pubkeyHex = bytesToHex(privateKeyToPublicKey(privkeyBytes, true));
+    const withBackupKey = pubkeyHex === bytesToHex(backupPubkey);
+    if (!withBackupKey && pubkeyHex !== bytesToHex(billPubkey)) {
+        throw new Error('This private key cannot spend from this address');
+    }
+    const scriptcode = _serializeWitnessItem(script);
+
+    const inputs = utxos.map(u => ({
+        txid: hexToBytes(u.txid).reverse(),  // internal byte order
+        vout: u.vout,
+        sequence: 0xFFFFFFFD,
+    }));
+
+    const destSpk = _addressToScriptpubkey(destAddress);
+    const outputs = [{ value: destValue, scriptPubKey: destSpk }];
+    if (extraOutputs) {
+        for (const eo of extraOutputs) {
+            outputs.push({ value: eo.value, scriptPubKey: _addressToScriptpubkey(eo.address) });
+        }
+    }
+
+    // Sign each input
+    const signatures = [];
+    for (let idx = 0; idx < inputs.length; idx++) {
+        const sighash = sighashSegwitV0Full(
+            2, 0, inputs, outputs, idx, scriptcode,
+            utxos[idx].value_sat, 0x01
+        );
+        const sigDer = ecdsaSign(privkeyBytes, sighash);
+        signatures.push(concatBytes(sigDer, new Uint8Array([0x01]))); // SIGHASH_ALL
+    }
+
+    // Serialize
+    const parts = [];
+    const versionBuf = new Uint8Array(4);
+    writeUint32LE(versionBuf, 0, 2);
+    parts.push(versionBuf);
+    parts.push(new Uint8Array([0x00, 0x01])); // segwit marker
+
+    parts.push(_compactSize(inputs.length));
+    for (const inp of inputs) {
+        const voutBuf = new Uint8Array(4);
+        writeUint32LE(voutBuf, 0, inp.vout);
+        parts.push(new Uint8Array(inp.txid));
+        parts.push(voutBuf);
+        parts.push(new Uint8Array([0x00])); // empty scriptSig
+        const seqBuf = new Uint8Array(4);
+        writeUint32LE(seqBuf, 0, inp.sequence);
+        parts.push(seqBuf);
+    }
+
+    parts.push(_compactSize(outputs.length));
+    for (const out of outputs) {
+        const valBuf = new Uint8Array(8);
+        _writeInt64LE(valBuf, 0, out.value);
+        parts.push(valBuf);
+        parts.push(_compactSize(out.scriptPubKey.length));
+        parts.push(out.scriptPubKey);
+    }
+
+    // Witness: [sig, script] for the bill's key, [sig, empty item, script] for the backup key.
+    // The empty item stands for the missing signature of the bill's key.
+    for (const sig of signatures) {
+        const items = withBackupKey ? [sig, new Uint8Array(0), script] : [sig, script];
+        parts.push(_compactSize(items.length));
+        for (const item of items) parts.push(_serializeWitnessItem(item));
+    }
+
+    const locktimeBuf = new Uint8Array(4);
+    writeUint32LE(locktimeBuf, 0, 0);
+    parts.push(locktimeBuf);
+
+    return bytesToHex(concatBytes(...parts));
+}
+
 
 // ============================================================
 // Exports (for use in other JS files and tests)
@@ -1913,6 +2191,20 @@ const BitcoinCrypto = {
     deriveTaprootAddressFromTweakedPrivkey,
     generateSegwitAddress,
     generateTaprootAddress,
+
+    // SegWit bill with a separate backup key
+    SEGWIT_BACKUP_TYPE,
+    deriveSegwitBackupPrivkey,
+    buildSegwitBackupScript,
+    deriveSegwitBackupAddress,
+    deriveSegwitBackupFromBillKey,
+    deriveSegwitBackupFromBackupKey,
+    generateSegwitBackupAddress,
+    descriptorChecksum,
+    segwitBackupDescriptor,
+    segwitBackupPrivateDescriptor,
+    segwitBackupSweepVsize,
+    buildSignedSegwitBackupSweepTx,
 
     // Verification
     verifyAddress,
