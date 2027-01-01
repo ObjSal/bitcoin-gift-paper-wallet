@@ -22,15 +22,15 @@ from urllib.parse import urlencode
 
 from playwright.sync_api import sync_playwright
 
-from qr_reader import read_qr_code
+from qr_reader import ADDRESS_QR_BOX, PRIVKEY_QR_BOX, read_qr_code
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOCUMENT = ROOT / "docs" / "broken_private_key_qr.md"
 sys.path.insert(0, str(ROOT / "server"))
 
 import server as app
-from bill_generator import ADDRESS_QR_BOX, PRIVKEY_QR_BOX, generate_bill_image
 from bitcoin_crypto import generate_segwit_address, generate_taproot_address, private_key_to_wif
+from test_qr_codes import from_data_url
 from test_ui_playwright import extract_result_data, find_free_port
 
 # Guards against tests silently not running. Update when adding or removing one.
@@ -96,6 +96,18 @@ def open_page(page, url):
     page.select_option("#networkSelect", "regtest")
 
 
+def draw_bill(page, base, address, key, kind, code=None):
+    """A bill from js/bill_generator.js. The old bug: another text, code, in the private key code."""
+    page.goto(f"{base}/index.html")
+    return from_data_url(page.evaluate("""async ([address, key, type, tweaked, code]) => {
+        const draw = QRGenerator.generateQR;
+        QRGenerator.generateQR = (text, level) =>
+            draw(code !== null && text.includes('#wif=') ? code : text, level);
+        const template = await BillGenerator.loadBillTemplate();
+        return BillGenerator.generateBillDataURL(template, address, key, type, tweaked, 'regtest');
+    }""", [address, key, kind.split("_")[0], kind == "taproot_tweaked", code]))
+
+
 def shown_address(page):
     page.click("#btnDerive")
     page.wait_for_selector("#cardStep2:not(.hidden)")
@@ -159,8 +171,7 @@ def rescue_capitals(page, base, kind):
         printed = private_key_to_wif(bytes.fromhex(wallet["tweaked_private_key_hex"]), network="regtest")
 
     # The old bug: the right key as text, the capitals in the code.
-    bill = generate_bill_image(wallet["address"], printed, kind.split("_")[0],
-                               kind == "taproot_tweaked", sweep_url=printed.upper())
+    bill = draw_bill(page, base, wallet["address"], printed, kind, code=printed.upper())
     address = read_qr_code(bill.crop(ADDRESS_QR_BOX)).lower()
     code = read_qr_code(bill.crop(PRIVKEY_QR_BOX))
     is_broken = code == printed.upper() != printed
@@ -195,7 +206,7 @@ def untweaked_bill(page, base):
     saved = generate_taproot_address("regtest", backup_key=True)
     link = f"{base}/sweep.html#" + urlencode({
         "wif": saved["private_key_wif"], "network": "regtest", "type": "taproot_tweaked"})
-    bill = generate_bill_image(saved["address"], saved["private_key_wif"], "taproot", True, link)
+    bill = draw_bill(page, base, saved["address"], saved["private_key_wif"], "taproot_tweaked")
     address = read_qr_code(bill.crop(ADDRESS_QR_BOX)).lower()
     code = read_qr_code(bill.crop(PRIVKEY_QR_BOX))
     is_link = code == link

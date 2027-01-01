@@ -26,7 +26,7 @@ Each bill includes the public address (as text + QR code) on the front and the p
 
 - **Gift givers** who want to give Bitcoin as a physical, tangible present
 - **Bitcoin educators** teaching people about keys, addresses, and self-custody
-- **Developers** who want a reference implementation of Bitcoin cryptography in pure JS/Python
+- **Developers** who want a reference implementation of Bitcoin cryptography in pure JS, checked by a second one in Python
 - **Claude users** who want to generate wallets directly from Claude Desktop or Claude Code via MCP
 - **Anyone** who needs a simple, auditable paper wallet generator with no dependencies
 
@@ -66,10 +66,7 @@ That's it. All crypto, QR generation, and bill rendering happen client-side in J
 ### Option 4: Run with Python Server (for regtest testing)
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
-
-# Start in standard mode (mainnet/testnet4 via mempool.space)
+# Start in standard mode: mainnet/testnet4 via mempool.space (needs only Python)
 python3 server/server.py 8080
 
 # Or start in regtest mode (requires Bitcoin Core: brew install bitcoin)
@@ -98,7 +95,7 @@ Every cryptographic operation runs in your browser:
 - **Signing**: ECDSA with RFC 6979 deterministic nonces (SegWit), Schnorr with BIP340 nonce derivation (Taproot)
 - **Transaction construction**: Full SegWit v0 and Taproot v1 transaction building, sighash computation (BIP143/BIP341)
 
-The Python implementations (`server/bitcoin_crypto.py`, `server/qr_generator.py`) serve as reference code and are cross-validated against the JavaScript with 10 fixed test vectors.
+A second implementation in Python (`server/bitcoin_crypto.py`) is used by the tests only and is cross-validated against the JavaScript with 10 fixed test vectors.
 
 ### Address Types
 
@@ -134,9 +131,9 @@ Workflow: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 
 | Job | What it runs |
 |-----|----------------|
-| **Unit & MCP** | In-browser JS crypto suite (via Playwright runner), Python crypto tests, server security tests, Node + Python MCP server tests |
+| **Unit & MCP** | In-browser JS crypto suite (via Playwright runner), Python crypto tests, QR codes read back, server security tests, MCP server tests |
 | **GitHub Pages static** | Serves the site under `/bitcoin-gift-paper-wallet/` with **no Python backend**, mocks `mempool.space`, and checks the generate, sweep and recover flows through signing and a mocked broadcast, plus the live-site security fixes (key only in the QR fragment, legacy `?wif=` cleanup, CSP) |
-| **Regtest** | Installs a verified Bitcoin Core release, then runs spending, API, Playwright UI, and MCP E2E suites |
+| **Regtest** | Installs a verified Bitcoin Core release, then runs the spending, Playwright UI, bill rescue, and MCP E2E suites |
 | **Windows file opener** | Opens a bill through the Node MCP server on Windows and checks that shell characters in its name are not run as commands |
 | **All checks passed** | Gate job that only succeeds when every job above is green |
 
@@ -170,9 +167,6 @@ python3 tests/test_pages_static.py
 # Regtest on-chain spending tests (requires Bitcoin Core)
 python3 tests/test_regtest_spending.py
 
-# End-to-end API tests (requires Bitcoin Core)
-python3 tests/test_e2e_api.py
-
 # Playwright browser UI test (requires Bitcoin Core + Playwright)
 pip install playwright && playwright install chromium
 python3 tests/test_ui_playwright.py
@@ -186,10 +180,6 @@ python3 tests/test_ui_playwright_testnet4.py --wif "cXXX..." --address "tb1q..."
 # Node.js MCP server tests (requires npm ci in mcp/)
 cd mcp && npm ci && cd ..
 node tests/test_mcp_server.js
-
-# Python MCP server tests (requires the mcp 1.x SDK + Pillow)
-python3 -m pip install "mcp>=1.30,<2" Pillow
-python3 tests/test_mcp_server.py
 
 # Windows file opener check (Windows only; requires npm ci in mcp/)
 node tests/test_mcp_windows_open.js
@@ -218,7 +208,7 @@ A full security assessment is available in [`docs/security_assessment.md`](docs/
 
 ## MCP Server (Claude Desktop / Claude Code)
 
-Generate paper wallets directly from Claude using [MCP](https://modelcontextprotocol.io/) — no browser needed. Bill images render **inline in Claude Desktop conversations** via MCP Apps. Two implementations are provided (Node.js and Python), both reusing the project's existing crypto modules.
+Generate paper wallets directly from Claude using [MCP](https://modelcontextprotocol.io/) — no browser needed. Bill images render **inline in Claude Desktop conversations** via MCP Apps. The server reuses the project's own crypto modules, the same files as the website.
 
 ### Option 1: Download the .mcpb bundle (easiest)
 
@@ -245,24 +235,7 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
 }
 ```
 
-### Option 3: Python manual setup (from source)
-
-```bash
-pip install "mcp>=1.30,<2" Pillow
-```
-
-Add to your Claude Desktop config:
-
-```json
-{
-  "mcpServers": {
-    "bitcoin-gift-wallet": {
-      "command": "python3",
-      "args": ["/path/to/bitcoin-gift-paper-wallet/mcp/mcp_server.py"]
-    }
-  }
-}
-```
+> **You use the former Python version?** It was removed. Follow option 2. Your bills stay in `generated-bills/` of this folder, and the server finds them there. The `.mcpb` bundle does not: it uses `~/bitcoin-gift-wallet/generated-bills/`.
 
 Both options expose the same tools. Restart Claude Desktop after editing the config, then ask Claude: *"Generate a taproot paper wallet"*.
 
@@ -362,13 +335,10 @@ assets/
     bill_template.png               # Bill background image (1843x784)
     donate_qr.png                   # Donation QR code
 server/
-    server.py                       # HTTP server (regtest mode only)
-    bitcoin_crypto.py               # Python reference implementation
-    qr_generator.py                 # Python QR code generation
-    bill_generator.py               # Python Pillow bill generation
+    server.py                       # Local HTTP server, with a regtest node for tests
+    bitcoin_crypto.py               # Second implementation in Python, for tests
 mcp/
-    mcp_server.js                   # Node.js MCP server (recommended)
-    mcp_server.py                   # Python MCP server
+    mcp_server.js                   # MCP server
     manifest.json                   # MCPB bundle manifest
     package.json                    # Node.js dependencies
     build.sh                        # Build .mcpb bundle for distribution
@@ -377,19 +347,17 @@ tests/
     run_js_crypto_tests.py          # Playwright runner that fails CI on JS suite failure
     run_all.py                      # Runs every suite and prints one table
     test_bitcoin.py                 # Python crypto unit tests
-    test_qr_codes.py                # QR codes read back, JS and Python, bills included
+    test_qr_codes.py                # QR codes read back, bills included
     qr_reader.py                    # The reader: runs vendor/jsQR.js in Node
     fixtures/                       # QR digests made with the qrcode package, and their script
     vendor/                         # jsQR 1.4.0 (Apache-2.0), used by tests only
     test_server_security.py         # Local server bind/CORS/CSP checks
     test_pages_static.py            # GitHub Pages static-site simulation
     test_regtest_spending.py        # On-chain spending tests
-    test_e2e_api.py                 # End-to-end API tests
     test_ui_playwright.py           # Playwright browser UI test (regtest)
     test_broken_bill_rescue.py      # Rescue steps of docs/broken_private_key_qr.md (regtest)
     test_ui_playwright_testnet4.py  # Testnet4 Playwright test (manual / not in CI)
-    test_mcp_server.js              # Node.js MCP server tests
-    test_mcp_server.py              # Python MCP server tests
+    test_mcp_server.js              # MCP server tests
     test_mcp_e2e.js                 # MCP E2E tests with regtest
 .github/workflows/ci.yml            # GitHub Actions CI (required check: CI)
 scripts/ci/install-bitcoin-core.sh  # Verified Bitcoin Core install for CI

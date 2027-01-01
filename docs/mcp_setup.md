@@ -8,9 +8,9 @@ Download the `.mcpb` bundle from the [latest GitHub release](https://github.com/
 
 ## Manual Setup (from source)
 
-Two MCP server implementations are provided: **Node.js** (recommended) and **Python**. Both expose the same tools and reuse the project's existing crypto modules.
+The MCP server runs on Node.js and reuses the crypto modules of the website.
 
-## Node.js MCP Server (recommended)
+If you set up the former Python version, which was removed: follow the steps below. Your bills stay in `generated-bills/` of this folder, and the server finds them there. The `.mcpb` bundle does not: it uses `~/bitcoin-gift-wallet/generated-bills/`.
 
 ### 1. Install dependencies (one-time)
 
@@ -56,29 +56,6 @@ Add to `.claude/settings.local.json` or `~/.claude/settings.json`:
 ### 4. Restart Claude Desktop / Claude Code
 
 Quit fully and reopen. You should see `bitcoin-gift-wallet` appear in the tools indicator.
-
----
-
-## Python MCP Server
-
-### 1. Install dependencies (one-time)
-
-```bash
-pip install "mcp>=1.30,<2" Pillow
-```
-
-### 2. Add to Claude Desktop config
-
-```json
-{
-  "mcpServers": {
-    "bitcoin-gift-wallet": {
-      "command": "python3",
-      "args": ["/path/to/bitcoin-gift-paper-wallet/mcp/mcp_server.py"]
-    }
-  }
-}
-```
 
 ---
 
@@ -154,7 +131,7 @@ Generated bills are saved to `generated-bills/` in the project root (or `~/bitco
 
 ## How It Works
 
-The MCP servers reuse the exact same crypto modules as the website:
+The MCP server reuses the exact same crypto modules as the website:
 
 ```
 mcp/mcp_server.js (Node.js)
@@ -162,10 +139,6 @@ mcp/mcp_server.js (Node.js)
   ├── js/qr_generator.js    — QR codes (pure JS, same as browser)
   └── js/bill_generator.js  — bill rendering (Canvas API, same as browser)
        └── @napi-rs/canvas  — provides createCanvas/loadImage in Node.js
-
-mcp/mcp_server.py (Python)
-  ├── server/bitcoin_crypto.py  — key generation (Python reference)
-  └── server/bill_generator.py  — bill rendering (Pillow)
 ```
 
 ---
@@ -187,7 +160,7 @@ The bundle is built using `@anthropic-ai/mcpb`. In bundle mode, generated bills 
 
 ## Security Notes
 
-- Private keys generated via OS CSPRNG (`crypto.getRandomValues()` / `secrets.token_bytes()`)
+- Private keys generated via OS CSPRNG (`crypto.getRandomValues()`)
 - No network calls — all generation is local
 - Bill PNGs saved to local disk only
 - Claude sees the address and WIF in the tool result — use on a trusted machine only

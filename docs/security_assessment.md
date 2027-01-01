@@ -123,6 +123,7 @@ The findings are organized by category, with severity ratings and specific file/
 - Mitigation: Restrict CORS to same-origin only, or at minimum to known origins. For a local development server, `localhost` origin restriction would be appropriate.
 
 **Finding 2.2.2: Server API endpoints accept private keys in POST body**
+- **Status: fixed on 2027-01-01.** These endpoints, and those that generated a wallet or a bill, were removed. The local server no longer receives or makes a private key. The text below describes the former state.
 - Severity: High (when server mode is used)
 - File: `server.py`, lines 624-717 (`_handle_sweep`), 781-862 (`_handle_recover`)
 - The `/api/sweep` and `/api/recover` endpoints accept WIF private keys in the POST body. The server then decodes the key, signs the transaction, and broadcasts it. This means private keys are transmitted over the network to the server.
@@ -150,7 +151,7 @@ The findings are organized by category, with severity ratings and specific file/
 - Severity: Low
 - File: `sweep.html`, line 449
 - The fee rate input has `min="1" max="1000"`, but the JavaScript uses `parseInt()` without clamping. A user could manually set a very high fee rate that would consume nearly all funds as fees. However, the UI does show the fee amount before sweeping, so this is self-inflicted.
-- The server-side sweep handler (server.py) does `int(fee_rate)` with no upper bound check.
+- The server-side sweep handler, which had no upper bound check either, was removed on 2027-01-01.
 - Mitigation: Add a sanity check — warn if the fee exceeds 50% of the total balance.
 
 **Finding 2.4.2: Server API does not validate network parameter**
@@ -390,7 +391,7 @@ The findings are organized by category, with severity ratings and specific file/
 | 2.1.1 | innerHTML with API/user data | Medium | Self-XSS / MITM on API |
 | 2.1.2 | No Content Security Policy | Medium | Enables injection persistence |
 | 2.2.1 | Wildcard CORS on server | Medium | Any website can call APIs |
-| 2.2.2 | Server endpoints accept private keys | High | If server exposed on network |
+| 2.2.2 | Server endpoints accept private keys | High | Fixed: endpoints removed |
 | 2.2.3 | Server binds to 0.0.0.0 | Medium | Exposes API to LAN |
 | 4.1.1 | Keys displayed on screen / in image | High | Inherent to design |
 | 4.1.2 | Bill as data URL in DOM | Medium | Cached/logged by browser |

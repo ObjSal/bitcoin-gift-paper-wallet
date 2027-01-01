@@ -14,6 +14,7 @@
 'use strict';
 
 const fs   = require('fs');
+const os   = require('os');
 const path = require('path');
 
 const SDK_ROOT = path.join(__dirname, '..', 'mcp', 'node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'cjs');
@@ -29,7 +30,7 @@ const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
 const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 27;
+const EXPECTED_TESTS = 28;
 
 const MANIFEST_PATH = path.join(PROJECT_ROOT, 'mcp', 'manifest.json');
 const MANIFEST_VERSION = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')).version;
@@ -235,6 +236,9 @@ async function testBillNames() {
                     { TEST_DISK: mode, TEST_STUCK: stuck });
                 assert(!/bc1|[KL][1-9A-HJ-NP-Za-km-z]{51}/.test(error), `${mode}: the error shows the wallet`);
                 assert(expected.test(error), `${mode}: another error`);
+                // The error names the JSON exactly when the server kept it. After a crash there is no answer.
+                assert(error.includes(`${first}.json`) === (jsonStays && mode.endsWith('-fail')),
+                    `${mode}: the error is wrong about the JSON`);
                 const left = [jsonStays && `${first}.json`, pictureSize !== null && `${first}.png`].filter(Boolean);
                 assert(fixedTimeFiles().join() === left.join(), `${mode}: left ${fixedTimeFiles().join(', ')}`);
                 if (pictureSize !== null) {
@@ -257,6 +261,70 @@ async function testBillNames() {
         } catch (e) { fail(name, e.message); }
         removeFixedTimeFiles();
     }
+
+    // ── test_damaged_picture ─────────────────────────────────────────────
+    // A viewer that writes down what it is asked to open stands in for the real one.
+    const viewerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-viewer-'));
+    try {
+        const log = path.join(viewerDir, 'opened');
+        fs.writeFileSync(log, '');
+        for (const command of ['xdg-open', 'open']) {
+            fs.writeFileSync(path.join(viewerDir, command), '#!/bin/sh\necho "$1" >> "$TEST_VIEWER_LOG"\n', { mode: 0o755 });
+        }
+        await withFixedClock(async client => {
+            const { r, png, json } = await makeBill(client, 'segwit');
+            const [picture, metadata] = [r.bill_image, r.metadata_json].map(f => path.basename(f));
+            const open = () => client.callTool({ name: 'open_wallet_bill', arguments: { filename: picture } });
+            const listed = async () => (await callToolJSON(client, 'list_generated_wallets')).wallets
+                .find(w => w.metadata_json === metadata);
+            const half = png.length >> 1;
+            // The IHDR chunk is bytes 8 to 33: the width is at 16, the bit depth at 24.
+            const withHeader = (at, ...bytes) => { const b = Buffer.from(png); b.set(bytes, at); return b; };
+            // The damage, the picture, and whether the list, which looks only at the ends, sees it.
+            for (const [damage, bytes, seen] of [
+                ['empty', Buffer.alloc(0), true],
+                ['100 bytes', png.subarray(0, 100), true],
+                ['last byte missing', png.subarray(0, -1), true],
+                ['second half never written', Buffer.concat([png.subarray(0, half), Buffer.alloc(png.length - half)]), true],
+                ['no start', Buffer.concat([Buffer.alloc(8), png.subarray(8)]), true],
+                ['a hole in the middle', Buffer.concat([png.subarray(0, half), Buffer.alloc(4096), png.subarray(half + 4096)]), false],
+                ['only the two ends', Buffer.concat([png.subarray(0, 8), Buffer.alloc(4096), png.subarray(-12)]), false],
+                ['width 0', withHeader(16, 0, 0, 0, 0), false],
+                ['a huge width', withHeader(16, 0x7f, 0xff, 0xff, 0xff), false],
+                ['another bit depth', withHeader(24, 16), false],
+                ['no pixels, each checksum right', Buffer.concat([png.subarray(0, 33), png.subarray(-12)]), false],
+            ]) {
+                fs.writeFileSync(r.bill_image, bytes);
+                const entry = await listed();
+                assert(entry && entry.address === r.address && entry.type === r.type, `${damage}: not listed`);
+                assert(entry.bill === (seen ? null : picture), `${damage}: the list is wrong about the picture`);
+                for (const [kept, named] of [[json, true], ['', false], [null, false]]) {
+                    if (kept === null) fs.unlinkSync(r.metadata_json);
+                    else fs.writeFileSync(r.metadata_json, kept);
+                    const { content, structuredContent } = await open().catch(
+                        e => { throw new Error(`${damage}: the server gave no answer (${e.message})`); });
+                    const { error } = JSON.parse(content[0].text);
+                    assert(error && error.includes(picture) && !structuredContent, `${damage}: not refused`);
+                    assert(error.includes(metadata) === named, `${damage}: the error is wrong about the JSON`);
+                    assert(!error.includes(r.address) && !error.includes(r.private_key_wif), `${damage}: the error shows the wallet`);
+                }
+                fs.writeFileSync(r.metadata_json, json);
+                assert((await listed()).address === r.address, `${damage}: the server does not answer afterwards`);
+                assert(fs.readFileSync(r.bill_image).equals(bytes), `${damage}: the picture was changed`);
+            }
+            // The whole bill opens, so the viewer does work, and it got nothing else.
+            fs.writeFileSync(r.bill_image, png);
+            assert((await listed()).bill === picture, 'The whole bill is listed without its picture');
+            assert((await open()).structuredContent.billImageBase64, 'The whole bill has no preview');
+            const opened = () => fs.readFileSync(log, 'utf8');
+            for (let i = 0; i < 100 && !opened().includes(picture); i++) await new Promise(next => setTimeout(next, 50));
+            await new Promise(next => setTimeout(next, 300));
+            assert(opened() === `${r.bill_image}\n`, `The viewer was started ${opened().split('\n').length - 1} times, not once`);
+        }, { PATH: `${viewerDir}${path.delimiter}${process.env.PATH}`, TEST_VIEWER_LOG: log });
+        pass('a damaged picture is never opened, and an empty or cut-off one is not listed');
+    } catch (e) { fail('a damaged picture', e.message); }
+    fs.rmSync(viewerDir, { recursive: true, force: true });
+    removeFixedTimeFiles();
 }
 
 async function main() {
@@ -605,7 +673,6 @@ async function main() {
     // ── test_initialize_version_bundle ───────────────────────────────────
     // Mimic .mcpb layout: manifest.json at root, server/index.js entry point.
     try {
-        const os = require('os');
         const bundleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpb-version-'));
         const serverDir = path.join(bundleRoot, 'server');
         fs.mkdirSync(serverDir);

@@ -7,7 +7,9 @@
  *   Test 2: Taproot+backup generate → fund → sweep (no tip) → recover (0.5% tip)
  *   Test 3: SegWit sweep with tip_sats (fixed 50k sats)
  *   Test 4: Taproot recover with tip_sats (fixed 25k sats)
- *   Test 5: check_all_balances across all regtest wallets
+ *   Tests 5 to 8: several coins (SegWit, Taproot without and with a backup key,
+ *           recovery), each address filled and emptied twice
+ *   Test 9: check_all_balances across all regtest wallets
  *
  * Requires: Bitcoin Core (bitcoind + bitcoin-cli) in PATH, npm install in mcp/.
  *
@@ -30,7 +32,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 5;
+const EXPECTED_TESTS = 9;
 
 let passed = 0;
 let failed = 0;
@@ -436,10 +438,63 @@ async function main() {
             pass('Taproot: recover with tip_sats (fixed 25k sats)');
         } catch (e) { fail('Recover with tip_sats', e.message); }
 
-        // ── Test 5: check_all_balances on regtest ─────────────────────────
+        // ── Tests 5 to 8: several coins, each address used twice ──────────
+
+        // The size of a transaction with n coins and one output, in vB.
+        const COIN = 30_000_000;
+        const kinds = {
+            segwit:          { type: 'segwit', vsize: n => 11 + n * 69 + 31 },
+            taproot:         { type: 'taproot_untweaked', vsize: n => 11 + n * 58 + 43 },
+            taproot_tweaked: { type: 'taproot_tweaked', vsize: n => 11 + n * 58 + 43 },
+            recovery:        { type: 'taproot_script_path', vsize: n => 11 + n * 107 + 43 },
+        };
+        const coinsAt = async address => (await httpPost(`${baseUrl}/api/utxos`,
+            { address, network: 'regtest' })).utxos.map(c => [c.txid, c.value_sat]);
+
+        for (const [kind, { type, vsize }] of Object.entries(kinds)) {
+            try {
+                console.log(`\n--- Several coins: ${kind} ---`);
+                const gen = await callToolJSON(client,
+                    kind === 'segwit' ? 'generate_segwit_wallet' : 'generate_taproot_wallet',
+                    { network: 'regtest', open_preview: false,
+                        ...(kind !== 'segwit' && { backup_key: kind !== 'taproot' }) });
+                generatedFiles.push(gen.bill_image, gen.metadata_json);
+
+                for (const count of [3, 4]) {
+                    for (let i = 0; i < count; i++) {
+                        await httpPost(`${baseUrl}/api/faucet`, { address: gen.address, amount: COIN / 1e8 });
+                    }
+                    const bal = await callToolJSON(client, 'check_balance', { address: gen.address, network: 'regtest' });
+                    assert(bal.utxo_count === count && bal.balance_sats === COIN * count,
+                        `Expected ${count} coins, got ${bal.utxo_count}`);
+                    const dest = await callToolJSON(client, 'generate_segwit_wallet', {
+                        network: 'regtest', open_preview: false,
+                    });
+                    generatedFiles.push(dest.bill_image, dest.metadata_json);
+
+                    const to = { destination: dest.address, fee_rate: 2, tip_percent: 0, network: 'regtest' };
+                    const sent = kind === 'recovery'
+                        ? await callToolJSON(client, 'recover_wallet', { ...to,
+                            backup_wif: gen.backup_private_key_wif, internal_pubkey_hex: gen.internal_pubkey_hex })
+                        : await callToolJSON(client, 'sweep_wallet', { ...to, wif: gen.private_key_wif });
+                    assert(sent.status === 'broadcast', `Not sent: ${JSON.stringify(sent)}`);
+                    assert(sent.address_type === type, `Expected ${type}, got ${sent.address_type}`);
+                    assert(sent.fee_sats === vsize(count) * 2, `Fee ${sent.fee_sats}, expected ${vsize(count) * 2}`);
+                    assert(sent.amount_sats === COIN * count - sent.fee_sats, `Amount ${sent.amount_sats}`);
+                    // One transaction took every coin and is in a block: what the node says.
+                    assert(JSON.stringify(await coinsAt(dest.address)) === JSON.stringify([[sent.txid, sent.amount_sats]]),
+                        'Another amount arrived');
+                    assert((await coinsAt(gen.address)).length === 0, 'Coins are left');
+                    console.log(`  ${count} coins: ${sent.amount_sats} sats, fee=${sent.fee_sats}`);
+                }
+                pass(`several coins, twice: ${kind}`);
+            } catch (e) { fail(`several coins: ${kind}`, e.message); }
+        }
+
+        // ── Test 9: check_all_balances on regtest ─────────────────────────
 
         try {
-            console.log('\n--- Test 5: check_all_balances (regtest) ---');
+            console.log('\n--- Test 9: check_all_balances (regtest) ---');
             const r = await callToolJSON(client, 'check_all_balances', { network: 'regtest' });
             assert(typeof r.total_wallets === 'number', 'Missing total_wallets');
             assert(r.total_wallets >= 1, `Expected at least 1 regtest wallet, got ${r.total_wallets}`);

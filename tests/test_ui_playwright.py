@@ -8,6 +8,8 @@ Tests the full browser UI flow across 4 pages:
   3. Sweep Address 1 → Address 2 via the Sweep page (tweaked WIF key-path)
   4. Recover Address 2 → Address 3 via the Recovery page (backup key script-path)
   5. Verify the fee chain: 1.0 BTC - sweep_fee - recover_fee = final_amount
+  6. Several coins: SegWit, Taproot without and with a backup key, and recovery,
+     each address filled and emptied twice
 
 Requires:
   - Bitcoin Core (bitcoind + bitcoin-cli) installed and in PATH
@@ -18,6 +20,7 @@ Usage:
     python3 test_ui_playwright.py --headed     # visible browser for debugging
 """
 
+import json
 import os
 import signal
 import shutil
@@ -26,7 +29,7 @@ import subprocess
 import sys
 import time
 import traceback
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from urllib.error import URLError
 
 
@@ -40,6 +43,9 @@ SCREENSHOT_DIR = os.path.join(_PROJECT_ROOT, "test-screenshots")
 SERVER_READY_TIMEOUT = 90   # seconds (bitcoind mines 101 blocks at startup)
 ACTION_TIMEOUT = 30_000     # ms — for button clicks that trigger API calls
 STEP_TIMEOUT = 15_000       # ms — for card transitions
+
+sys.path.insert(0, os.path.join(_PROJECT_ROOT, "server"))
+from bitcoin_crypto import generate_segwit_address  # noqa: E402
 
 
 # ============================================================
@@ -138,7 +144,7 @@ def screenshot(page, name):
 # DOM extraction helpers
 # ============================================================
 
-def extract_wallet_details(page):
+def extract_wallet_details(page, kind="taproot_tweaked"):
     """Extract wallet details from #walletDetails after generation.
 
     Parses .detail-row elements, matching labels by prefix to handle
@@ -164,12 +170,14 @@ def extract_wallet_details(page):
         return None
 
     address = details.get("Address", "")
-    bill_wif = find_by_prefix("Tweaked Private Key (WIF)")
+    bill_wif = find_by_prefix("Tweaked Private Key (WIF)" if kind == "taproot_tweaked"
+                              else "Private Key (WIF)")
     backup_wif = find_by_prefix("Backup Private Key (WIF)")
     internal_pubkey = find_by_prefix("Internal Public Key")
 
-    assert address.startswith("bcrt1p"), \
-        f"Expected bcrt1p... Taproot regtest address, got: {address}"
+    prefix = "bcrt1q" if kind == "segwit" else "bcrt1p"
+    assert address.startswith(prefix), f"Expected a {prefix}... address, got: {address}"
+    assert bool(backup_wif) == (kind == "taproot_tweaked"), f"{kind}: backup key"
     assert bill_wif, "Failed to extract bill WIF from wallet details"
 
     return {
@@ -221,18 +229,14 @@ def extract_result_data(page):
 # Page interaction functions
 # ============================================================
 
-def generate_wallet(page, base_url, wallet_index):
-    """Generate a Taproot+backup wallet on the Generator page."""
+def generate_wallet(page, base_url, wallet_index, kind="taproot_tweaked"):
+    """Generate a wallet on the Generator page: segwit, taproot, or taproot_tweaked (with backup)."""
     page.goto(f"{base_url}/")
     page.wait_for_load_state("networkidle")
 
-    # Select Taproot (default, but click to be sure)
-    page.click("#optTaproot")
-
-    # Enable backup checkbox
-    backup_cb = page.locator("#backupCheckbox")
-    if not backup_cb.is_checked():
-        backup_cb.check()
+    page.click("#optSegwit" if kind == "segwit" else "#optTaproot")
+    if kind != "segwit":
+        page.set_checked("#backupCheckbox", kind == "taproot_tweaked")
 
     # Select regtest network
     page.select_option("#networkSelect", "regtest")
@@ -244,7 +248,7 @@ def generate_wallet(page, base_url, wallet_index):
     page.wait_for_selector("#results.visible", timeout=ACTION_TIMEOUT)
 
     # Extract wallet details
-    wallet = extract_wallet_details(page)
+    wallet = extract_wallet_details(page, kind)
     screenshot(page, f"step{wallet_index + 1}_generate_wallet_{wallet_index + 1}")
 
     return wallet
@@ -279,7 +283,7 @@ def fund_via_faucet(page, base_url, address):
 
 
 def sweep_funds(page, base_url, bill_wif, expected_source, dest_addr,
-                tip=True, label="sweep"):
+                tip=True, label="sweep", kind="taproot_tweaked"):
     """Sweep from bill_wif to dest_addr via the Sweep page.
 
     If tip=True (default), keeps the default 0.99% tip and verifies it.
@@ -293,8 +297,7 @@ def sweep_funds(page, base_url, bill_wif, expected_source, dest_addr,
     # --- Step 1: Enter private key ---
     page.fill("#wifInput", bill_wif)
 
-    # Select Taproot (tweaked)
-    page.check('input[name="addrType"][value="taproot_tweaked"]')
+    page.check(f'input[name="addrType"][value="{kind}"]')
 
     # Select regtest network
     page.select_option("#networkSelect", "regtest")
@@ -403,6 +406,62 @@ def recover_funds(page, base_url, backup_wif, internal_pubkey,
 
     screenshot(page, f"{label}_confirmed")
     return result
+
+
+# ============================================================
+# Several coins
+# ============================================================
+
+COIN = 30_000_000  # sats
+
+# Size of a transaction with n coins and one output, in vB.
+VSIZE = {
+    "segwit": lambda n: 11 + n * 69 + 31,
+    "taproot": lambda n: 11 + n * 58 + 43,
+    "taproot_tweaked": lambda n: 11 + n * 58 + 43,
+    "recovery": lambda n: 11 + n * 107 + 43,
+}
+
+
+def api(base_url, path, payload):
+    request = Request(f"{base_url}{path}", data=json.dumps(payload).encode(),
+                      headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def coins_at(base_url, address):
+    """[(txid, sats)] as the node says, in blocks only."""
+    found = api(base_url, "/api/utxos", {"address": address, "network": "regtest"})
+    return [(c["txid"], c["value_sat"]) for c in found["utxos"]]
+
+
+def spend_several_coins(page, base_url, kind, index):
+    """Fill an address with 3 coins and empty it, then again with 4."""
+    wallet = generate_wallet(page, base_url, index,
+                             "taproot_tweaked" if kind == "recovery" else kind)
+    address = wallet["address"]
+    for count in (3, 4):
+        for _ in range(count):
+            api(base_url, "/api/faucet", {"address": address, "amount": COIN / 1e8})
+        assert [sats for _, sats in coins_at(base_url, address)] == [COIN] * count, \
+            f"{kind}: the address does not hold {count} coins"
+        destination = generate_segwit_address("regtest")["address"]
+        label = f"step12_{kind}_{count}_coins"
+        if kind == "recovery":
+            result = recover_funds(page, base_url, wallet["backup_wif"],
+                                   wallet["internal_pubkey"], address, destination, label=label)
+        else:
+            result = sweep_funds(page, base_url, wallet["bill_wif"], address, destination,
+                                 tip=False, label=label, kind=kind)
+        fee = VSIZE[kind](count) * 2
+        assert result["fee_sat"] == fee, f"{kind}: fee {result['fee_sat']}, expected {fee}"
+        assert result["amount_sat"] == COIN * count - fee, f"{kind}: amount {result['amount_sat']}"
+        # One transaction took every coin and is in a block.
+        assert coins_at(base_url, destination) == [(result["txid"], result["amount_sat"])], \
+            f"{kind}: another amount arrived"
+        assert coins_at(base_url, address) == [], f"{kind}: coins are left"
+        print(f"  {kind}: {count} coins, {result['amount_sat']:,} sats, fee {fee}")
 
 
 # ============================================================
@@ -587,6 +646,11 @@ def main():
         print(f"\n  Total fees: {total_fees2:,} sats (no tip)")
         print(f"  Fee chain: 100,000,000 - {sweep_fee2:,} - {recover_fee2:,}"
               f" = {expected_final2:,} ✓")
+
+        # ---- Step 12: Several coins, every kind of spending ----
+        print("\n--- Step 12: Several coins, each address used twice ---")
+        for i, kind in enumerate(VSIZE):
+            spend_several_coins(page, base_url, kind, 11 + i)
 
         # Check for unexpected dialogs
         assert not dialogs, f"Unexpected dialogs: {dialogs}"

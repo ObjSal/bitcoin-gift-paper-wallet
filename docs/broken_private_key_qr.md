@@ -22,9 +22,9 @@ Scan the private key QR code with an app that only shows the text and works offl
 **Cause.** The QR generators put a text into capitals when that made a smaller code. This is fine for a `bc1…` address, but
 a private key (WIF) is case-sensitive, so the code holds a text that is no key at all.
 
-**Affected.** Bills with the bare key in the code, which the Python code made: `mcp/mcp_server.py`, and `server/server.py`
-when it was asked for a bill. Not the published website or the Claude Desktop bundle: they put a link into the code, and links were
-never changed.
+**Affected.** Bills with the bare key in the code, which the old Python code made: the Python version of the MCP server,
+and the local Python server when it was asked for a bill. That code has since been removed. Not the published website or
+the Claude Desktop bundle: they put a link into the code, and links were never changed.
 
 **Get the coins.** The key printed as text on the bill is right.
 
@@ -45,7 +45,7 @@ change the text, and `tests/test_qr_codes.py` reads the key back from finished b
 **Cause.** The address of such a bill belongs to the *tweaked* key. Early versions of the MCP servers put the untweaked key on the
 bill. The link opens, but the page shows another, empty address. The key printed as text is the same wrong one.
 
-**Affected.** Only Taproot bills **with a backup key**, made with `mcp/mcp_server.py` or `mcp/mcp_server.js` before commit `14c3e76`
+**Affected.** Only Taproot bills **with a backup key**, made with the MCP server, in Python or JavaScript, before commit `14c3e76`
 (2026-03-14), which is before the first released bundle (v1.4.1). Not the website.
 
 **Get the coins**, with one of these:

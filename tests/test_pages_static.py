@@ -245,13 +245,12 @@ def test_every_page_loads_with_csp(site):
 
 
 def test_donation_and_tip_destinations_use_byteapps_address(site):
-    """Website, donation page, and both MCP servers share the ByteApps tip address."""
+    """Website, donation page, and the MCP server share the ByteApps tip address."""
     sources = {
         "donate.html": (ROOT / "donate.html").read_text(encoding="utf-8"),
         "sweep.html": (ROOT / "sweep.html").read_text(encoding="utf-8"),
         "README.md": (ROOT / "README.md").read_text(encoding="utf-8"),
         "mcp/mcp_server.js": (ROOT / "mcp" / "mcp_server.js").read_text(encoding="utf-8"),
-        "mcp/mcp_server.py": (ROOT / "mcp" / "mcp_server.py").read_text(encoding="utf-8"),
     }
     for name, text in sources.items():
         assert DONATION_ADDRESS in text, f"{name} missing new mainnet donation address"

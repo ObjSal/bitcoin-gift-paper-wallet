@@ -6,7 +6,7 @@ consume exactly 32 bytes from secrets.token_bytes and that the finished private
 key (including after WIF round-trip) equals those bytes unchanged. Also checks
 rejection sampling and fail-closed behavior when the CSPRNG is missing or throws.
 
-These cover the Python paths used by the local server and the Python MCP server.
+They cover server/bitcoin_crypto.py, which only the tests use.
 """
 
 from __future__ import annotations

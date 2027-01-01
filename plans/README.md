@@ -2,4 +2,4 @@
 
 | Plan | Status |
 |---|---|
-| [Python cleanup](PLAN-python-cleanup.md) | DESIGNED 2027-01-01, approved by the owner; for a cloud session |
+| [Python cleanup](PLAN-python-cleanup.md) | DONE 2027-01-01 |

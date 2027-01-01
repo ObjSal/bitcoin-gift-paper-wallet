@@ -9,17 +9,6 @@ if ! command -v python3 &>/dev/null; then
     exit 1
 fi
 
-# Check dependencies
-missing=0
-python3 -c "from PIL import Image" 2>/dev/null || { echo "Missing: Pillow"; missing=1; }
-
-if [ $missing -eq 1 ]; then
-    echo ""
-    echo "Install missing dependencies with:"
-    echo "  pip install -r requirements.txt"
-    exit 1
-fi
-
 # Check template image
 if [ ! -f "assets/bill_template.png" ]; then
     echo "ERROR: assets/bill_template.png not found in $(pwd)"

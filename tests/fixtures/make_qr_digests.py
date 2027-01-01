@@ -11,17 +11,27 @@ test_qr_codes.py or our choice of mask changes.
 import importlib.metadata
 import json
 import pathlib
+import subprocess
 import sys
 
 import qrcode
 from qrcode import constants, util
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from test_qr_codes import DIGESTS, LEVELS, all_sizes, digest, mask_of, python_matrix  # noqa: E402
+from test_qr_codes import DIGESTS, LEVELS, ROOT, all_sizes, digest, mask_of  # noqa: E402
+
+OURS = """
+const { generateQR } = require(process.argv[1]);
+const list = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+console.log(JSON.stringify(list.map(([text, level]) => generateQR(text, level))));
+"""
+run = subprocess.run(["node", "-e", OURS, str(ROOT / "js" / "qr_generator.js")],
+                     input=json.dumps([[text, LEVELS[level]] for _, _, level, text in all_sizes()]),
+                     capture_output=True, text=True, check=True)
 
 codes = {}
-for name, version, level, text in all_sizes():
-    mask = mask_of(python_matrix(text, LEVELS[level]))
+for (name, version, level, text), ours in zip(all_sizes(), json.loads(run.stdout)):
+    mask = mask_of(ours)
     mode = util.MODE_ALPHA_NUM if name.endswith("alphanumeric") else util.MODE_8BIT_BYTE
     code = qrcode.QRCode(version=version, mask_pattern=mask,
                          error_correction=getattr(constants, f"ERROR_CORRECT_{level}"))

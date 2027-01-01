@@ -28,7 +28,7 @@ bitcoin_core() {
 bitcoin_core & core=$!
 (cd mcp && npm ci) & packages=$!
 # Ubuntu's own Python refuses packages outside a venv without this.
-PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install -q -r requirements.txt "mcp>=1.30,<2"
+PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install -q -r requirements.txt
 python3 -m playwright install --with-deps chromium
 wait "$packages"
 wait "$core"

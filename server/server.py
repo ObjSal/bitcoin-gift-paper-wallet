@@ -1,46 +1,22 @@
 """
-Web server for Bitcoin Gift Wallet Generator.
-Serves the HTML frontend and handles API requests for address generation,
-bill creation, sweep (recipient), and recovery (giver backup).
+Local web server for the Bitcoin Gift Wallet pages, for tests and for trying them.
+Serves the HTML frontend, looks up UTXOs, broadcasts signed transactions and
+runs a throwaway regtest node. No route receives a key: the pages and
+mcp_server.js sign by themselves.
 """
 
 import json
-import io
 import os
 import resource
 import shutil
 import signal
 import subprocess
 import sys
-import struct
 import tempfile
 import time
 from http.server import HTTPServer, SimpleHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse
 from urllib.request import urlopen, Request
-from urllib.error import URLError, HTTPError
-
-from bitcoin_crypto import (
-    generate_segwit_address,
-    generate_taproot_address,
-    private_key_to_wif,
-    wif_to_private_key,
-    derive_taproot_address_from_tweaked_privkey,
-    derive_segwit_address_from_privkey,
-    taproot_tweak_seckey,
-    build_signed_taproot_sweep_tx,
-    build_signed_segwit_sweep_tx,
-    build_signed_taproot_scriptpath_sweep_tx,
-    compute_script_tree_hash_for_backup,
-    taproot_tweak_pubkey,
-    private_key_to_xonly_pubkey,
-    private_key_to_public_key,
-    hash160,
-    bech32_encode,
-    _network_hrp,
-    _lift_x,
-)
-from bill_generator import generate_bill_image, bill_to_base64, bill_to_png_bytes
 
 # Resolve file paths relative to this script's directory
 _DIR = os.path.dirname(os.path.abspath(__file__))
@@ -327,18 +303,6 @@ def broadcast_tx(raw_hex, network):
         return _broadcast_mempool(raw_hex, network)
 
 
-def _explorer_url(txid, network):
-    """Return a block explorer URL for the txid."""
-    if network == "regtest":
-        return None
-    elif network == "testnet4":
-        return f"https://mempool.space/testnet4/tx/{txid}"
-    elif network == "signet":
-        return f"https://mempool.space/signet/tx/{txid}"
-    else:
-        return f"https://mempool.space/tx/{txid}"
-
-
 # ============================================================
 # Request handler
 # ============================================================
@@ -404,10 +368,6 @@ class WalletHandler(SimpleHTTPRequestHandler):
             self._serve_file("faucet.html", "text/html")
         elif parsed.path == "/api/health":
             self._handle_health()
-        elif parsed.path == "/api/generate":
-            self._handle_generate(parse_qs(parsed.query))
-        elif parsed.path == "/api/download":
-            self._handle_download(parse_qs(parsed.query))
         else:
             super().do_GET()
 
@@ -417,20 +377,8 @@ class WalletHandler(SimpleHTTPRequestHandler):
         if body is None:
             return  # error already sent
 
-        if parsed.path == "/api/generate":
-            self._handle_generate_post(body)
-        elif parsed.path == "/api/download":
-            self._handle_download_post(body)
-        elif parsed.path == "/api/utxos":
+        if parsed.path == "/api/utxos":
             self._handle_utxos(body)
-        elif parsed.path == "/api/sweep/derive":
-            self._handle_sweep_derive(body)
-        elif parsed.path == "/api/sweep":
-            self._handle_sweep(body)
-        elif parsed.path == "/api/recover/derive":
-            self._handle_recover_derive(body)
-        elif parsed.path == "/api/recover":
-            self._handle_recover(body)
         elif parsed.path == "/api/faucet":
             self._handle_faucet(body)
         elif parsed.path == "/api/mine":
@@ -488,113 +436,6 @@ class WalletHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(response)
 
-    def _send_png(self, png_bytes, filename="bitcoin_bill.png"):
-        self.send_response(200)
-        self.send_header("Content-Type", "image/png")
-        self.send_header("Content-Length", len(png_bytes))
-        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self._add_cors_headers()
-        self._add_security_headers()
-        self.end_headers()
-        self.wfile.write(png_bytes)
-
-    # ------------------------------------------------------------------
-    # Wallet generation
-    # ------------------------------------------------------------------
-
-    def _handle_generate(self, params):
-        addr_type = params.get("type", ["taproot"])[0]
-        backup = params.get("backup", ["false"])[0].lower() == "true"
-        network = params.get("network", ["mainnet"])[0]
-        self._do_generate(addr_type, backup, network)
-
-    def _handle_generate_post(self, params):
-        addr_type = params.get("type", "taproot")
-        backup = params.get("backup", False)
-        network = params.get("network", "mainnet")
-        self._do_generate(addr_type, backup, network)
-
-    def _do_generate(self, addr_type, backup, network):
-        try:
-            if addr_type == "segwit":
-                wallet = generate_segwit_address(network=network)
-            elif addr_type == "taproot":
-                wallet = generate_taproot_address(network=network, backup_key=backup)
-            else:
-                self._send_json({"error": f"Unknown address type: {addr_type}"}, 400)
-                return
-
-            # Determine which WIF to print on the bill.
-            #   - SegWit / Taproot (no backup): untweaked private key WIF
-            #     (standard wallets can import and derive the correct address)
-            #   - Taproot WITH backup: tweaked private key WIF + "(tweaked)" label
-            #     (the tweaked key allows key-path spending; recipient uses sweep page)
-            is_tweaked = False
-            bill_wif = wallet["private_key_wif"]
-
-            if addr_type == "taproot" and wallet.get("has_backup"):
-                tweaked_hex = wallet["tweaked_private_key_hex"]
-                bill_wif = private_key_to_wif(
-                    bytes.fromhex(tweaked_hex), network=network)
-                is_tweaked = True
-                wallet["bill_wif"] = bill_wif
-
-            bill = generate_bill_image(
-                wallet["address"],
-                bill_wif,
-                addr_type,
-                is_tweaked=is_tweaked,
-            )
-            bill_b64 = bill_to_base64(bill)
-
-            response = {
-                "success": True,
-                "wallet": wallet,
-                "bill_image": f"data:image/png;base64,{bill_b64}",
-                "is_tweaked": is_tweaked,
-            }
-
-            self._send_json(response)
-
-        except Exception as e:
-            self._send_json({"error": str(e)}, 500)
-
-    # ------------------------------------------------------------------
-    # Bill download
-    # ------------------------------------------------------------------
-
-    def _handle_download(self, params):
-        address = params.get("address", [None])[0]
-        wif = params.get("wif", [None])[0]
-        is_tweaked = params.get("tweaked", ["false"])[0].lower() == "true"
-
-        if not address or not wif:
-            self._send_json({"error": "Missing address or wif parameter"}, 400)
-            return
-
-        try:
-            bill = generate_bill_image(address, wif, is_tweaked=is_tweaked)
-            png = bill_to_png_bytes(bill)
-            self._send_png(png, f"bitcoin_bill_{address[:12]}.png")
-        except Exception as e:
-            self._send_json({"error": str(e)}, 500)
-
-    def _handle_download_post(self, params):
-        address = params.get("address")
-        wif = params.get("wif")
-        is_tweaked = params.get("tweaked", False)
-
-        if not address or not wif:
-            self._send_json({"error": "Missing address or wif parameter"}, 400)
-            return
-
-        try:
-            bill = generate_bill_image(address, wif, is_tweaked=is_tweaked)
-            png = bill_to_png_bytes(bill)
-            self._send_png(png, f"bitcoin_bill_{address[:12]}.png")
-        except Exception as e:
-            self._send_json({"error": str(e)}, 500)
-
     # ------------------------------------------------------------------
     # UTXO lookup (shared by sweep and recover pages)
     # ------------------------------------------------------------------
@@ -620,300 +461,6 @@ class WalletHandler(SimpleHTTPRequestHandler):
                 "total_sat": total_sat,
                 "count": len(utxos),
             })
-        except Exception as e:
-            self._send_json({"error": str(e)}, 500)
-
-    # ------------------------------------------------------------------
-    # Sweep: recipient spends from the bill's private key
-    # ------------------------------------------------------------------
-
-    def _handle_sweep_derive(self, params):
-        """Derive the address from a WIF key (preview for verification).
-        POST /api/sweep/derive  {wif, address_type, network}
-        address_type: "segwit" | "taproot" | "taproot_tweaked"
-        """
-        wif = params.get("wif")
-        address_type = params.get("address_type", "taproot_tweaked")
-        network = params.get("network", "mainnet")
-
-        if not wif:
-            self._send_json({"error": "Missing wif"}, 400)
-            return
-
-        try:
-            key_info = wif_to_private_key(wif)
-            privkey = key_info["private_key"]
-
-            if address_type == "segwit":
-                result = derive_segwit_address_from_privkey(privkey, network=network)
-                self._send_json({
-                    "success": True,
-                    "address": result["address"],
-                    "address_type": "segwit",
-                })
-            elif address_type == "taproot":
-                # Untweaked key (no backup bill) → need to compute key-only tweak
-                tweaked_key = taproot_tweak_seckey(privkey, script_tree_hash=None)
-                result = derive_taproot_address_from_tweaked_privkey(
-                    tweaked_key, network=network)
-                self._send_json({
-                    "success": True,
-                    "address": result["address"],
-                    "address_type": "taproot",
-                })
-            elif address_type == "taproot_tweaked":
-                # Tweaked key (backup bill) → derive directly
-                result = derive_taproot_address_from_tweaked_privkey(
-                    privkey, network=network)
-                self._send_json({
-                    "success": True,
-                    "address": result["address"],
-                    "address_type": "taproot_tweaked",
-                })
-            else:
-                self._send_json(
-                    {"error": f"Unknown address_type: {address_type}"}, 400)
-
-        except Exception as e:
-            self._send_json({"error": str(e)}, 500)
-
-    def _handle_sweep(self, params):
-        """Build, sign, and broadcast a sweep transaction.
-        POST /api/sweep  {wif, address_type, network, dest_address, fee_rate}
-        """
-        wif = params.get("wif")
-        address_type = params.get("address_type", "taproot_tweaked")
-        network = params.get("network", "mainnet")
-        dest_address = params.get("dest_address")
-        fee_rate = params.get("fee_rate", 10)  # sat/vB
-
-        if not wif or not dest_address:
-            self._send_json({"error": "Missing wif or dest_address"}, 400)
-            return
-
-        try:
-            key_info = wif_to_private_key(wif)
-            privkey = key_info["private_key"]
-            fee_rate = int(fee_rate)
-
-            # Derive source address and scriptPubKey
-            if address_type == "segwit":
-                addr_info = derive_segwit_address_from_privkey(
-                    privkey, network=network)
-                source_address = addr_info["address"]
-                input_spk = addr_info["scriptpubkey"]
-                signing_key = privkey
-            elif address_type == "taproot":
-                tweaked_key = taproot_tweak_seckey(privkey, script_tree_hash=None)
-                addr_info = derive_taproot_address_from_tweaked_privkey(
-                    tweaked_key, network=network)
-                source_address = addr_info["address"]
-                input_spk = addr_info["scriptpubkey"]
-                signing_key = tweaked_key
-            elif address_type == "taproot_tweaked":
-                addr_info = derive_taproot_address_from_tweaked_privkey(
-                    privkey, network=network)
-                source_address = addr_info["address"]
-                input_spk = addr_info["scriptpubkey"]
-                signing_key = privkey
-            else:
-                self._send_json(
-                    {"error": f"Unknown address_type: {address_type}"}, 400)
-                return
-
-            # Fetch UTXOs
-            utxos = fetch_utxos(source_address, network)
-            if not utxos:
-                self._send_json(
-                    {"error": f"No UTXOs found at {source_address}"}, 400)
-                return
-
-            total_sat = sum(u["value_sat"] for u in utxos)
-            n_inputs = len(utxos)
-
-            # Estimate vsize and fee
-            if address_type == "segwit":
-                vsize = 11 + n_inputs * 69 + 31
-            else:
-                vsize = 11 + n_inputs * 58 + 43
-            fee_sat = vsize * fee_rate
-
-            dest_value = total_sat - fee_sat
-            if dest_value <= 0:
-                self._send_json(
-                    {"error": f"Insufficient funds: {total_sat} sats, "
-                              f"fee would be {fee_sat} sats"}, 400)
-                return
-
-            # Build and sign
-            if address_type == "segwit":
-                raw_hex = build_signed_segwit_sweep_tx(
-                    signing_key, utxos, dest_address, dest_value)
-            else:
-                raw_hex = build_signed_taproot_sweep_tx(
-                    signing_key, utxos, input_spk, dest_address, dest_value)
-
-            # Broadcast
-            txid = broadcast_tx(raw_hex, network)
-            explorer = _explorer_url(txid, network)
-
-            self._send_json({
-                "success": True,
-                "txid": txid,
-                "source_address": source_address,
-                "dest_address": dest_address,
-                "amount_sat": dest_value,
-                "fee_sat": fee_sat,
-                "vsize": vsize,
-                "explorer_url": explorer,
-                "raw_hex": raw_hex,
-            })
-
-        except Exception as e:
-            self._send_json({"error": str(e)}, 500)
-
-    # ------------------------------------------------------------------
-    # Recover: giver spends via backup key (script path)
-    # ------------------------------------------------------------------
-
-    def _handle_recover_derive(self, params):
-        """Reconstruct the original address from backup key + internal pubkey.
-        POST /api/recover/derive  {backup_wif, internal_pubkey_hex, network}
-        """
-        backup_wif = params.get("backup_wif")
-        internal_pubkey_hex = params.get("internal_pubkey_hex")
-        network = params.get("network", "mainnet")
-
-        if not backup_wif or not internal_pubkey_hex:
-            self._send_json(
-                {"error": "Missing backup_wif or internal_pubkey_hex"}, 400)
-            return
-
-        try:
-            key_info = wif_to_private_key(backup_wif)
-            backup_privkey = key_info["private_key"]
-
-            # Derive backup x-only pubkey
-            backup_pubkey_x, _ = private_key_to_xonly_pubkey(backup_privkey)
-            internal_pubkey_x = bytes.fromhex(internal_pubkey_hex)
-
-            if len(internal_pubkey_x) != 32:
-                self._send_json(
-                    {"error": "Internal pubkey must be 32 bytes (64 hex chars)"},
-                    400)
-                return
-
-            # Validate the internal pubkey is a valid curve point
-            # (catch common mistake: pasting the private key hex instead)
-            if _lift_x(internal_pubkey_x) is None:
-                self._send_json(
-                    {"error": "Invalid internal public key — this value "
-                     "is not a valid point on the secp256k1 curve. "
-                     "Make sure you copied the \"Internal Public Key\" "
-                     "(not the \"Internal Private Key (Hex)\" which "
-                     "looks similar)."},
-                    400)
-                return
-
-            # Reconstruct the script tree hash and tweaked output key
-            script_tree_hash = compute_script_tree_hash_for_backup(backup_pubkey_x)
-            output_pubkey_x, parity = taproot_tweak_pubkey(
-                internal_pubkey_x, script_tree_hash)
-
-            hrp = _network_hrp(network)
-            address = bech32_encode(hrp, 1, list(output_pubkey_x), spec="bech32m")
-
-            self._send_json({
-                "success": True,
-                "address": address,
-                "backup_pubkey_hex": backup_pubkey_x.hex(),
-                "internal_pubkey_hex": internal_pubkey_hex,
-                "output_parity": parity,
-            })
-
-        except Exception as e:
-            self._send_json({"error": str(e)}, 500)
-
-    def _handle_recover(self, params):
-        """Build, sign, and broadcast a script-path recovery transaction.
-        POST /api/recover  {backup_wif, internal_pubkey_hex, network,
-                            dest_address, fee_rate}
-        """
-        backup_wif = params.get("backup_wif")
-        internal_pubkey_hex = params.get("internal_pubkey_hex")
-        network = params.get("network", "mainnet")
-        dest_address = params.get("dest_address")
-        fee_rate = params.get("fee_rate", 10)
-
-        if not backup_wif or not internal_pubkey_hex or not dest_address:
-            self._send_json(
-                {"error": "Missing backup_wif, internal_pubkey_hex, "
-                          "or dest_address"}, 400)
-            return
-
-        try:
-            key_info = wif_to_private_key(backup_wif)
-            backup_privkey = key_info["private_key"]
-            fee_rate = int(fee_rate)
-
-            # Derive backup x-only pubkey and reconstruct address
-            backup_pubkey_x, _ = private_key_to_xonly_pubkey(backup_privkey)
-            internal_pubkey_x = bytes.fromhex(internal_pubkey_hex)
-
-            script_tree_hash = compute_script_tree_hash_for_backup(backup_pubkey_x)
-            output_pubkey_x, parity = taproot_tweak_pubkey(
-                internal_pubkey_x, script_tree_hash)
-
-            hrp = _network_hrp(network)
-            source_address = bech32_encode(
-                hrp, 1, list(output_pubkey_x), spec="bech32m")
-
-            input_spk = bytes([0x51, 0x20]) + output_pubkey_x
-
-            # Fetch UTXOs
-            utxos = fetch_utxos(source_address, network)
-            if not utxos:
-                self._send_json(
-                    {"error": f"No UTXOs found at {source_address}"}, 400)
-                return
-
-            total_sat = sum(u["value_sat"] for u in utxos)
-            n_inputs = len(utxos)
-
-            # Script-path vsize is larger (witness includes script + control block)
-            vsize = 11 + n_inputs * 107 + 43
-            fee_sat = vsize * fee_rate
-
-            dest_value = total_sat - fee_sat
-            if dest_value <= 0:
-                self._send_json(
-                    {"error": f"Insufficient funds: {total_sat} sats, "
-                              f"fee would be {fee_sat} sats"}, 400)
-                return
-
-            # Build and sign script-path sweep tx
-            raw_hex = build_signed_taproot_scriptpath_sweep_tx(
-                backup_privkey, backup_pubkey_x,
-                internal_pubkey_x, parity,
-                utxos, input_spk,
-                dest_address, dest_value)
-
-            # Broadcast
-            txid = broadcast_tx(raw_hex, network)
-            explorer = _explorer_url(txid, network)
-
-            self._send_json({
-                "success": True,
-                "txid": txid,
-                "source_address": source_address,
-                "dest_address": dest_address,
-                "amount_sat": dest_value,
-                "fee_sat": fee_sat,
-                "vsize": vsize,
-                "explorer_url": explorer,
-                "raw_hex": raw_hex,
-            })
-
         except Exception as e:
             self._send_json({"error": str(e)}, 500)
 
@@ -1013,8 +560,9 @@ class ReusableTCPServer(HTTPServer):
 def run_server(port=8080, regtest=False, bind="127.0.0.1"):
     """Start the HTTP server, optionally with a managed regtest node.
 
-    Binds to localhost by default so private-key API endpoints are not
-    exposed on the LAN. Pass bind='0.0.0.0' to listen on all interfaces.
+    Binds to localhost by default: the server hands out every file of the
+    project, also the keys in generated-bills/. Pass bind='0.0.0.0' to listen
+    on all interfaces.
     """
     global _regtest_node
 
@@ -1044,8 +592,8 @@ def run_server(port=8080, regtest=False, bind="127.0.0.1"):
         print(f"  Faucet:    http://{host_label}:{port}/faucet.html")
         print(f"\n  Mode: REGTEST (test coins, no real value)")
     if bind == "0.0.0.0":
-        print("\n  WARNING: Bound to all interfaces. Private keys may be")
-        print("  transmitted over the network if clients use /api/sweep.")
+        print("\n  WARNING: Bound to all interfaces. Everyone on the network can")
+        print("  read the files of this project, also the keys in generated-bills/.")
     print("\nPress Ctrl+C to stop")
 
     def stop(_signal, _frame):

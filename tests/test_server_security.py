@@ -70,7 +70,42 @@ def test_cors_and_bind_headers():
         httpd.server_close()
 
 
+def test_routes():
+    """The server makes no keys and takes none. The routes that did are gone."""
+    httpd = ReusableTCPServer(("127.0.0.1", 0), WalletHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def ask(path, body=None):
+        """(status, body). Never print the body: a route that makes keys would show one."""
+        url = f"http://127.0.0.1:{httpd.server_address[1]}{path}"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    try:
+        gone = [("GET", "/api/generate"), ("GET", "/api/download")] + [("POST", f"/api/{name}") for name in (
+            "generate", "download", "sweep", "sweep/derive", "recover", "recover/derive")]
+        found = [f"{method} {path}: {status}" for method, path in gone
+                 for status in [ask(path, b"{}" if method == "POST" else None)[0]] if status != 404]
+        assert not found, f"still there: {', '.join(found)}"
+        print(f"OK  the {len(gone)} routes that handled keys answer 404")
+
+        # These refuse an empty request before they need a node or the network.
+        for name, error in (("utxos", b"Missing address"), ("broadcast", b"raw_hex is required"),
+                            ("faucet", b"Faucet requires --regtest mode"), ("mine", b"Mining requires --regtest mode")):
+            status, body = ask(f"/api/{name}", b"{}")
+            assert status == 400 and error in body, f"/api/{name} answers {status}"
+        assert ask("/api/health")[0] == 200
+        print("OK  health, utxos, broadcast, faucet and mine still answer")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 if __name__ == "__main__":
     test_is_local_origin()
     test_cors_and_bind_headers()
+    test_routes()
     print("\nAll server security checks passed.")
