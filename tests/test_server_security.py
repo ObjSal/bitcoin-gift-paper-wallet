@@ -108,7 +108,7 @@ def test_routes():
         httpd.server_close()
 
 
-def check_bills_hidden(root, hidden, served):
+def check_hidden(root, hidden, served):
     """Ask a server for the folder root. The paths go out exactly as written."""
     old_root, server._PROJECT_ROOT = server._PROJECT_ROOT, str(root)
     httpd = ReusableTCPServer(("127.0.0.1", 0), WalletHandler)
@@ -168,7 +168,7 @@ def test_saved_bills():
                   for end in ("", "/", "?a=b", "/marker.txt", "//marker.txt", "%2Fmarker.txt", "/marker.txt?a=b",
                               "/marker.txt/", "/missing.txt")]
         hidden += ["/js/link.txt", "/page/"]
-        check_bills_hidden(root, hidden, served)
+        check_hidden(root, hidden, served)
         print(f"OK  generated-bills/ answers like a missing file ({len(hidden)} paths, GET and HEAD)")
 
         # The folder is a link: its target is refused under its own name too.
@@ -180,16 +180,42 @@ def test_saved_bills():
             (root / "generated-bills").symlink_to(target)
             (root / "link").symlink_to(target)
             names = ["generated-bills", "link"] + (["private"] if target.parent == root else [])
-            check_bills_hidden(root, [f"/{name}{end}" for name in names
+            check_hidden(root, [f"/{name}{end}" for name in names
                                       for end in ("", "/", "/marker.txt", "/missing.txt")], ["/js/marker.txt"])
             (root / "generated-bills").unlink()
             (root / "link").unlink()
         print("OK  the target of a linked generated-bills is refused too")
 
         # No such folder: the same answer, and the rest is served.
-        check_bills_hidden(root, ["/generated-bills", "/generated-bills/", "/generated-bills/marker.txt"],
+        check_hidden(root, ["/generated-bills", "/generated-bills/", "/generated-bills/marker.txt"],
                            ["/js/marker.txt", "/private/marker.txt"])
         print("OK  without the folder the answer is the same")
+
+
+def test_hidden_files():
+    """No name with a leading dot is handed out. The test never asks for the real .git."""
+    with tempfile.TemporaryDirectory() as tmp:
+        # The project may lie below a hidden folder.
+        base = pathlib.Path(tmp, ".local")
+        root = base / "project"
+        for folder in (root / ".git" / "sub", root / "js" / ".cache", root / "v1.2", base / "shared", base / ".secret"):
+            folder.mkdir(parents=True)
+            (folder / "marker.txt").write_text("harmless")
+        for name in ("index.html", "js/code.min.js", ".env", ".git/config", "js/.git"):  # in a worktree .git is a file
+            (root / name).write_text("harmless")
+        for link, target in (("link", root / ".git"), ("env.txt", root / ".env"), ("secret", base / ".secret"),
+                             (".page", root / "index.html"), (".js", root / "js"),
+                             ("shared", base / "shared"), ("good.txt", root / "index.html")):
+            (root / link).symlink_to(target)
+
+        served = ["/index.html", "/js/", "/js/code.min.js", "/v1.2/marker.txt", "/./js/code.min.js",
+                  "/good.txt", "/shared/marker.txt"]
+        hidden = [folder + end for folder in ("/.git", "/%2egit", "/%2Egit", "//.git", "/./.git", "/js/../.git", "/js/.cache",
+                                              "/.git/sub", "/link", "/secret", "/.js")
+                  for end in ("", "/", "?a=b", "/marker.txt", "%2Fmarker.txt", "/missing.txt")]
+        hidden += ["/.git/config", "/.env", "/%2eenv", "/.env?a=b", "/js/.git", "/env.txt", "/.page", "/.missing"]
+        check_hidden(root, hidden, served)
+        print(f"OK  hidden files and folders answer like a missing file ({len(hidden)} paths, GET and HEAD)")
 
 
 if __name__ == "__main__":
@@ -197,4 +223,5 @@ if __name__ == "__main__":
     test_cors_and_bind_headers()
     test_routes()
     test_saved_bills()
+    test_hidden_files()
     print("\nAll server security checks passed.")

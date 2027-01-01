@@ -331,14 +331,21 @@ def _is_local_origin(origin):
     return host in ("localhost", "127.0.0.1", "::1")
 
 
-def _is_saved_bill(path, root):
-    """Return True if path leads to a generated-bills folder or into one.
+def _is_private(path, root):
+    """Return True if path leads to a saved bill or to a hidden file, or to a
+    folder of either kind.
 
-    Looks at the real file behind links. A folder with that name is refused
-    anywhere in the project (another checkout can lie there) and in any
+    Looks at the real file behind links. A folder named generated-bills is
+    refused anywhere in the project (another checkout can lie there) and in any
     capitals. samefile finds the folder when it is itself a link.
+
+    Hidden is what has a name with a leading dot, or lies below one, in the
+    request or in the real path. Folders that the project itself lies in do not
+    count, so a project below ~/.local works, and so does a link to its neighbour.
     """
     try:
+        if any(name.startswith(".") for name in Path(path).relative_to(root).parts):
+            return True
         root = Path(root).resolve()
         bills = root / "generated-bills"
         real = Path(path).resolve()
@@ -346,6 +353,8 @@ def _is_saved_bill(path, root):
             if folder == root:
                 return False
             if folder.name.casefold() == bills.name:
+                return True
+            if folder.name.startswith(".") and folder not in root.parents:
                 return True
             if folder.exists() and bills.exists() and folder.samefile(bills):
                 return True
@@ -381,12 +390,13 @@ class WalletHandler(SimpleHTTPRequestHandler):
 
     def send_head(self):
         """Every file for GET and HEAD comes through here, except the four
-        pages that do_GET names. Saved bills hold private keys: they get the
-        answer of a file that does not exist, whether they do or not.
+        pages that do_GET names. Saved bills hold private keys, and .git or
+        .env can hold a token: they get the answer of a file that does not
+        exist, whether they do or not.
         """
         path = self.translate_path(self.path)
         # For a folder, the base class serves the index page in it.
-        if any(_is_saved_bill(os.path.join(path, name), self.directory)
+        if any(_is_private(os.path.join(path, name), self.directory)
                for name in ("", "index.html", "index.htm")):
             self.send_error(404, "File not found")
             return None
@@ -598,8 +608,8 @@ def run_server(port=8080, regtest=False, bind="127.0.0.1"):
     """Start the HTTP server, optionally with a managed regtest node.
 
     Binds to localhost by default: the server hands out every file of the
-    project except the saved bills in generated-bills/. Pass bind='0.0.0.0'
-    to listen on all interfaces.
+    project except the saved bills in generated-bills/ and hidden files and
+    folders, such as .git. Pass bind='0.0.0.0' to listen on all interfaces.
     """
     global _regtest_node
 
@@ -630,8 +640,8 @@ def run_server(port=8080, regtest=False, bind="127.0.0.1"):
         print(f"\n  Mode: REGTEST (test coins, no real value)")
     if bind == "0.0.0.0":
         print("\n  WARNING: Bound to all interfaces. Everyone on the network can use")
-        print("  this server and read every file of this project, except the folder")
-        print("  generated-bills/. Keep no copies of bills elsewhere in the project.")
+        print("  this server and read every file of this project, except hidden ones")
+        print("  and the folder generated-bills/. Keep no copies of bills elsewhere in the project.")
     print("\nPress Ctrl+C to stop")
 
     def stop(_signal, _frame):
