@@ -61,6 +61,7 @@ class Site:
         self.served = served      # request targets the static host saw
         self.mempool = []         # (method, url, body) sent to mempool.space
         self.funded = set()
+        self.coins = 1            # how many each funded address has
         self.broadcast_reply = BROADCAST_TXID
         self.problems = []
 
@@ -91,7 +92,7 @@ class Site:
             if (request.method == "GET" and path.startswith("/api/address/")
                     and path.endswith("/utxo")):
                 address = path.split("/")[3]
-                funded = [{"txid": UTXO_TXID, "vout": 0, "value": UTXO_SATS}]
+                funded = [{"txid": UTXO_TXID, "vout": n, "value": UTXO_SATS} for n in range(self.coins)]
                 route.fulfill(json=funded if address in self.funded else [])
                 return
             if request.method == "POST" and path == "/api/tx":
@@ -285,7 +286,7 @@ def test_new_bill_sweeps_without_sending_key(site):
             assert_explorer_link(page)
 
         tip = UTXO_SATS * 99 // 10_000
-        vsize = 142 if wallet_type == "segwit" else 143
+        vsize = 142 if wallet_type == "segwit" else 131
         assert_broadcast(site, [
             (UTXO_SATS - tip - vsize * FEE_RATE, script(ADDRESS_1)),
             (tip, script(DONATION_ADDRESS)),
@@ -578,12 +579,481 @@ def test_recover_page_sends_segwit_bills_to_the_sweep_page(site):
         line = page.locator(".info-box", has_text="For a SegWit bill")
         assert line.count() == 1 and line.inner_text().strip().startswith("For the gift giver only.")
         assert line.inner_text().strip().endswith(
-            "For a SegWit bill (address starts with bc1q), open your backup file, copy the key, "
-            "and paste it on the sweep page.")
+            'For a SegWit bill (address starts with bc1q) whose backup file is named '
+            '"bill_private_key_...", open the file, copy the key, and paste it on the sweep page.')
         assert line.bounding_box()["y"] < page.locator("#cardStep1").bounding_box()["y"]
         line.locator("a").click()
         page.wait_for_url(f"{site.base}/sweep.html")
         page.wait_for_selector("#wifInput")
+
+
+# ── SegWit bill with a separate backup key ──────────────────────────────────
+
+P2WSH = "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3"  # BIP173
+P2TR = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0"   # BIP350
+
+# Counts signatures; the page's own functions do the work.
+COUNT_SIGNATURES = """() => {
+    window.__signed = 0;
+    for (const name of ['buildSignedSegwitSweepTx', 'buildSignedTaprootSweepTx',
+                        'buildSignedTaprootScriptpathSweepTx', 'buildSignedSegwitBackupSweepTx']) {
+        const real = BitcoinCrypto[name];
+        BitcoinCrypto[name] = (...args) => { window.__signed++; return real(...args); };
+    }
+}"""
+
+
+def backup_key_bill(page, base, network="mainnet"):
+    """(bill, contents of its backup file, name of the file), made by the code of the site."""
+    page.goto(f"{base}/sweep.html")
+    return page.evaluate("""network => {
+        const C = BitcoinCrypto, bill = C.generateSegwitBackupAddress(network);
+        return [bill, C.buildSegwitBackupFile(C.hexToBytes(bill.backup_private_key_hex),
+            C.hexToBytes(bill.public_key_hex), network), C.segwitBackupFileName(bill.address)];
+    }""", network)
+
+
+def witnesses(raw_hex):
+    """The items of each input's witness, as hex."""
+    data = bytes.fromhex(raw_hex)
+    inputs, outputs = parse_tx(raw_hex)
+    pos = 4 + 2 + 1 + 41 * len(inputs) + 1 + sum(9 + len(s) // 2 for _sats, s in outputs)
+    found = []
+    for _ in inputs:
+        count, items = data[pos], []
+        pos += 1
+        for _ in range(count):
+            items.append(data[pos + 1:pos + 1 + data[pos]].hex())
+            pos += 1 + data[pos]
+        found.append(items)
+    assert pos == len(data) - 4, "the witness has another length"
+    return found
+
+
+def assert_backup_key_spend(site, page, bill, which, destination, tip=0):
+    """One broadcast, with the fee that the page showed, signed by the key `which`."""
+    raw, = site.broadcasts()
+    inputs, outputs = parse_tx(raw)
+    assert inputs == [(UTXO_TXID, n) for n in range(site.coins)], "other coins"
+    fee = site.coins * UTXO_SATS - sum(sats for sats, _script in outputs)
+    assert [s for _sats, s in outputs] == [script(destination)] + [script(DONATION_ADDRESS)] * bool(tip)
+    assert not tip or outputs[1][0] == tip, "another tip"
+
+    for items in witnesses(raw):
+        same = items[-1] == bill["script_hex"] and len(items) == (2 if which == "bill" else 3)
+        assert same, "the transaction shows another script or key"
+        assert which == "bill" or items[1] == "", "no empty item"
+    signatures = sum(len(items[0]) // 2 for items in witnesses(raw))
+    witness = len(raw) // 2 - (10 + 41 * site.coins + sum(9 + len(s) // 2 for _sats, s in outputs))
+    weight = len(raw) // 2 * 4 - 3 * witness
+    vsize = (weight + 72 * site.coins - signatures + 3) // 4
+    assert fee == vsize * FEE_RATE, f"paid {fee}, the chosen rate gives {vsize * FEE_RATE}"
+    assert f"{fee:,} sats ({vsize} vB)" in page.inner_text("#resultBox"), "another fee was shown"
+
+
+def assert_no_key_left(site, page, *bills):
+    """No key in a request, the address bar, the text on the page or a message."""
+    seen = [page.url, page.inner_text("body"), page.content(), *site.problems]
+    for bill in bills:
+        for name in ("private_key_wif", "private_key_hex", "backup_private_key_wif", "backup_private_key_hex"):
+            site.assert_never_sent(bill[name])
+            clean = not any(bill[name] in text for text in seen)
+            assert clean, f"the page shows {name}"
+
+
+def expect_alert(site, page, act, text):
+    """Run act(); the page must show exactly this message."""
+    with page.expect_event("dialog"):
+        act()
+    shown = [p for p in site.problems if p.startswith("alert: ")]
+    right = shown == [f"alert: {text}"]
+    site.problems.clear()
+    assert right, "another message"
+
+
+def bill_link(site, bill, network="mainnet", kind="segwit_backup"):
+    return f"{site.base}/sweep.html#wif={bill['private_key_wif']}&network={network}&type={kind}"
+
+
+def test_p2wsh_addresses(site):
+    """Only the right form of the new kind of address; every older answer stays."""
+    with site.page() as page:
+        page.goto(f"{site.base}/sweep.html")
+        got = page.evaluate("""([p2wsh, p2wpkh, p2tr]) => {
+            const C = BitcoinCrypto;
+            const program = Array.from(C.bech32Decode(p2wsh).witprog);
+            const read = a => {
+                let script;
+                try { script = C.bytesToHex(C._addressToScriptpubkey(a)); } catch (e) { script = e.message; }
+                return [C.verifyAddress(a)?.type ?? null, script];
+            };
+            return [p2wsh, p2wsh.toUpperCase(), p2wpkh, p2tr,
+                C.bech32Encode('bc', 0, program, 'bech32m'), C.bech32Encode('bc', 2, program, 'bech32m'),
+                C.bech32Encode('bc', 0, program.slice(1), 'bech32'), p2wsh.slice(0, -1) + 'q'].map(read);
+        }""", [P2WSH, ADDRESS_1, P2TR])
+    unsupported = "Unsupported witness program: version={}, length={}"
+    assert got == [
+        ["p2wsh", "00201863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262"],
+        ["p2wsh", script(P2WSH)], ["p2wpkh", script(ADDRESS_1)], ["p2tr", script(P2TR)],
+        ["unknown", unsupported.format(0, 32)], ["unknown", unsupported.format(2, 32)],
+        ["unknown", unsupported.format(0, 31)], [None, f"Invalid address: {P2WSH[:-1]}q"]], got
+
+
+def test_fee_counts_the_real_output(site):
+    """Every kind of bill, to every kind of address: shown while it is typed, and paid."""
+    for kind, per_coin in (("segwit", 69), ("taproot", 58), ("taproot_tweaked", 58)):
+        with site.page() as page:
+            page.goto(f"{site.base}/sweep.html#wif={WIF_1}&network=mainnet&type={kind}")
+            page.click("#btnDerive")
+            site.funded.add(page.inner_text("#derivedAddress").strip())
+            page.click("#btnCheckBalance")
+            page.wait_for_selector("#cardStep3:not(.hidden)")
+            page.wait_for_function("() => document.getElementById('feeRate').value === '2'")
+            page.click("#tipToggle")
+            page.click('.tip-preset[data-pct="0"]')
+            page.click("#feeRateToggle")
+            for address, output in (("", 43), (ADDRESS_2, 31), (P2TR, 43), (P2WSH, 43)):
+                page.fill("#destAddress", address)
+                vsize = 11 + per_coin + output
+                assert page.inner_text("#feeCalc") == f"Estimated fee: {vsize * 2} sats ({vsize} vB)", \
+                    f"{kind} to {address[:4]}: {page.inner_text('#feeCalc')}"
+            # Without a rate the page shows what it pays.
+            page.fill("#feeRate", "")
+            assert page.inner_text("#feeCalc") == f"Estimated fee: {vsize * 10:,} sats ({vsize} vB)"
+            site.mempool.clear()
+            page.click("#btnSweep")
+            page.wait_for_selector("#cardResult:not(.hidden)")
+        assert_broadcast(site, [(UTXO_SATS - vsize * 10, script(P2WSH))])
+
+
+def test_links_of_older_bills_are_unchanged(site):
+    """Each type opens the address it always did. Without a type the choice on the page stays."""
+    addresses = {  # of private key 1, made with the code before the fourth type
+        "segwit": ADDRESS_1,
+        "taproot": "bc1pmfr3p9j00pfxjh0zmgp99y8zftmd3s5pmedqhyptwy6lm87hf5sspknck9",
+        "taproot_tweaked": P2TR}
+    assert ADDRESS_2 not in addresses.values()
+
+    def opens(page, kind):
+        assert_bill_loaded(page, WIF_1, "mainnet", kind)
+        assert not page.is_visible("#linkProblem")
+        page.click("#btnDerive")
+        page.wait_for_selector("#cardStep2:not(.hidden)")
+        assert page.inner_text("#derivedAddress").strip() == addresses[kind], f"{kind}: another address"
+        page.click("text=Start Over")
+
+    with site.page() as page:
+        for separator in ("?", "#"):
+            for kind in addresses:
+                page.goto("about:blank")
+                page.goto(f"{site.base}/sweep.html{separator}wif={WIF_1}&network=mainnet&type={kind}")
+                opens(page, kind)
+            for end in ("", "&type="):
+                page.goto("about:blank")
+                page.goto(f"{site.base}/sweep.html{separator}wif={WIF_1}&network=mainnet{end}")
+                opens(page, "segwit")
+        # The next link in the same tab, after a choice by hand
+        for chosen, used in (("taproot", "taproot"), ("segwit_backup", "segwit")):
+            page.check(f'input[name="addrType"][value="{chosen}"]')
+            page.goto(f"{site.base}/sweep.html#wif={WIF_1}&network=mainnet")
+            opens(page, used)
+
+
+def test_unknown_type_in_a_link_is_refused(site):
+    message = "This page does not know the kind of bill in this link. Reload the page, then scan the bill again."
+    with site.page() as page:
+        for separator, kind in (("#", "segwit_backup2"), ("?", "SEGWIT"), ("#", "<img src=x>"),
+                                ("#", WIF_2)):  # a broken link can have the key in the wrong place
+            page.goto("about:blank")
+            page.goto(f"{site.base}/sweep.html{separator}wif={WIF_1}&network=mainnet&type={kind}")
+            problem = page.get_by_text(message, exact=True)
+            problem.wait_for()
+            assert page.input_value("#wifInput") == "", "the key of a refused link was used"
+            assert page.is_checked('input[value="segwit"]')
+            assert_key_cleared(page)
+            hidden = WIF_1 not in page.content() and WIF_2 not in page.content()
+            assert hidden, "the message holds the key"
+
+        # In a tab with another bill, whose key must not stay. A good link removes the message.
+        page.goto(f"{site.base}/sweep.html#wif={WIF_2}&network=mainnet&type=segwit")
+        assert_bill_loaded(page, WIF_2, "mainnet", "segwit")
+        assert not problem.is_visible()
+        page.click("#btnDerive")
+        page.goto(f"{site.base}/sweep.html#wif={WIF_1}&network=mainnet&type=p2sh")
+        problem.wait_for()
+        assert page.input_value("#wifInput") == ""
+        assert page.evaluate("() => state.privkeyBytes") is None, "the bill before it is still there"
+    site.assert_never_sent(WIF_2)
+
+
+def test_backup_key_bill_sweeps_from_its_link(site):
+    for coins, destination, tip in ((1, ADDRESS_1, True), (3, P2WSH, False)):
+        site.mempool.clear()
+        site.coins = coins
+        with site.page() as page:
+            bill, _file, _name = backup_key_bill(page, site.base)
+            page.goto("about:blank")
+            page.goto(bill_link(site, bill))
+            assert_bill_loaded(page, bill["private_key_wif"], "mainnet", "segwit_backup")
+            page.evaluate(COUNT_SIGNATURES)
+            site.funded.add(bill["address"])
+            derive_and_check_balance(page, bill["address"])
+
+            own = "This is the address of the bill itself. Enter an address of your own wallet."
+            for address in (bill["address"], bill["address"].upper()):
+                page.fill("#destAddress", address)
+                expect_alert(site, page, lambda: page.click("#btnSweep"), own)
+            assert page.evaluate("() => window.__signed") == 0 and not site.broadcasts()
+
+            if not tip:
+                page.click("#tipToggle")
+                page.click('.tip-preset[data-pct="0"]')
+            page.fill("#destAddress", destination)
+            page.click("#btnSweep")
+            page.wait_for_selector("#cardResult:not(.hidden)")
+            assert_backup_key_spend(site, page, bill, "bill", destination,
+                                    UTXO_SATS * coins * 99 // 10_000 if tip else 0)
+            page.evaluate("() => document.getElementById('wifInput').value = ''")
+            assert_no_key_left(site, page, bill)
+        asked = {url.split("/")[5] for _m, url, _b in site.mempool if "/address/" in url}
+        assert asked == {bill["address"]}, "the page asked for another address"
+
+
+def test_typed_key_offers_the_other_address(site):
+    with site.page() as page:
+        bill, _file, _name = backup_key_bill(page, site.base)
+        normal = page.evaluate("""hex => BitcoinCrypto.deriveSegwitAddressFromPrivkey(
+            BitcoinCrypto.hexToBytes(hex), 'mainnet').address""", bill["private_key_hex"])
+        site.funded.add(bill["address"])
+        offer = page.locator("#otherAddressOffer")
+
+        def asked():
+            return [url.split("/")[5] for _m, url, _b in site.mempool if "/address/" in url]
+
+        def look(kind):
+            page.fill("#wifInput", bill["private_key_wif"])
+            page.check(f'input[name="addrType"][value="{kind}"]')
+            page.click("#btnDerive")
+            assert not offer.is_visible(), "offered before the first address was asked for"
+            page.click("#btnCheckBalance")
+            page.wait_for_selector("#errorBox:not(.hidden)")
+
+        for kind in ("taproot", "taproot_tweaked"):
+            look(kind)
+            assert not offer.is_visible(), f"offered for {kind}"
+            page.click("text=Start Over")
+
+        site.mempool.clear()
+        look("segwit")
+        assert offer.is_visible() and "learns that both addresses belong together" in offer.inner_text()
+        page.wait_for_timeout(300)
+        assert asked() == [normal], "the other address was asked for before the press"
+        page.click("#btnOtherAddress")
+        page.wait_for_selector("#cardStep3:not(.hidden)")
+        assert asked() == [normal, bill["address"]]
+        assert page.text_content("#derivedAddress") == bill["address"]
+        finish(page, "#btnSweep")
+        assert_backup_key_spend(site, page, bill, "bill", ADDRESS_1, UTXO_SATS * 99 // 10_000)
+
+        # The next key starts at its normal address again. Nothing at both: the page says so.
+        page.click("text=Sweep Another")
+        assert page.is_checked('input[value="segwit"]')
+        site.funded.clear()
+        look("segwit")
+        page.click("#btnOtherAddress")
+        page.wait_for_function("a => document.getElementById('derivedAddress').textContent === a",
+                               arg=bill["address"])
+        page.wait_for_selector("#errorBox:not(.hidden)")
+        assert "No UTXOs found" in page.inner_text("#errorBox") and not offer.is_visible()
+
+        # A link says which kind it is, so there is nothing to offer.
+        page.goto(bill_link(site, bill, kind="segwit"))
+        assert_bill_loaded(page, bill["private_key_wif"], "mainnet", "segwit")
+        page.click("#btnDerive")
+        page.click("#btnCheckBalance")
+        page.wait_for_selector("#errorBox:not(.hidden)")
+        assert not offer.is_visible(), "offered for a link"
+        assert_no_key_left(site, page, bill)
+
+
+def test_balance_of_an_abandoned_bill_is_dropped(site):
+    """Start Over during the request: the answer must not reach the next bill."""
+    for name, start in (("sweep.html", None), ("recover.html", "file")):
+        with site.page() as page, tempfile.TemporaryDirectory() as folder:
+            bill, file, _name = backup_key_bill(page, site.base)
+            site.funded.add(bill["address"])
+            page.goto("about:blank")
+            held = []
+            page.route("**/utxo", lambda route: held.append(route))
+            if start:
+                page.goto(f"{site.base}/{name}")
+                path = pathlib.Path(folder) / "file.json"
+                path.write_text(json.dumps(file))
+                import_file(page, path)
+            else:
+                page.goto(bill_link(site, bill))
+                page.click("#btnDerive")
+            page.click("#btnCheckBalance")
+            wait_until_held(page, held)
+            page.click("#cardStep2 >> text=Start Over")
+            held[0].fallback()
+            page.wait_for_selector("#btnCheckBalance:not([disabled])", state="attached")
+            assert page.is_visible("#cardStep1") and page.evaluate("() => state.utxos.length") == 0
+
+
+def test_wrong_kind_of_key_is_refused(site):
+    network = "This key is for a test network. Choose that network."
+    mainnet = "This key is for mainnet. Choose that network."
+    flag = "This key is marked as uncompressed. No bill with a backup key has such a key."
+    with site.page() as page:
+        bill, _file, _name = backup_key_bill(page, site.base)
+        wifs = page.evaluate("""hex => ['mainnet', 'testnet4'].flatMap(n => [true, false].map(c =>
+            BitcoinCrypto.privateKeyToWif(BitcoinCrypto.hexToBytes(hex), c, n)))""", bill["private_key_hex"])
+        for wif, chosen, message in ((wifs[0], "testnet4", mainnet), (wifs[2], "mainnet", network),
+                                     (wifs[1], "mainnet", flag), (wifs[3], "testnet4", flag)):
+            page.fill("#wifInput", wif)
+            page.select_option("#networkSelect", chosen)
+            page.check('input[value="segwit_backup"]')
+            expect_alert(site, page, lambda: page.click("#btnDerive"), f"Error: {message}")
+            assert page.is_visible("#cardStep1")
+            # The same after the offer
+            page.check('input[value="segwit"]')
+            page.click("#btnDerive")
+            page.click("#btnCheckBalance")
+            page.click("#btnOtherAddress")
+            page.get_by_text(message, exact=True).wait_for()
+            assert page.evaluate("() => state.addressType") == "segwit"
+            page.click("text=Start Over")
+        asked = [url for _m, url, _b in site.mempool if bill["address"] in url]
+        assert not asked and not site.broadcasts()
+
+
+def test_backup_file_takes_the_coins_back(site):
+    for network, coins, destination in (("mainnet", 1, ADDRESS_1), ("mainnet", 3, P2WSH), ("testnet4", 1, None)):
+        site.mempool.clear()
+        site.coins = coins
+        with site.page() as page, tempfile.TemporaryDirectory() as folder:
+            bill, file, name = backup_key_bill(page, site.base, network)
+            assert name == f"segwit_backup_key_{bill['address'][:12]}.json"
+            right = file == {
+                "warning": "Whoever has this file can take the coins on this bill.",
+                "address": bill["address"], "network": network, "type": "segwit_backup",
+                "segwit_backup_private_key_wif": bill["backup_private_key_wif"],
+                "bill_public_key_hex": bill["public_key_hex"], "script_hex": bill["script_hex"],
+                "private_descriptor": file["private_descriptor"]}
+            assert right, "other fields in the backup file"
+            clean = not any(bill[k] in json.dumps(file) for k in ("private_key_wif", "private_key_hex"))
+            assert clean, "the backup file holds the bill's private key"
+
+            path = pathlib.Path(folder) / name
+            path.write_text(json.dumps(file, indent=2))
+            page.goto(f"{site.base}/recover.html")
+            page.fill("#backupWifInput", WIF_1)  # typed before: must play no part
+            page.fill("#internalPubkeyInput", "11" * 32)
+            import_file(page, path)
+            page.wait_for_selector("#cardStep2:not(.hidden)")
+            assert page.inner_text("#derivedAddress").strip() == bill["address"]
+            assert page.inner_text("#addressNote").strip() == "This should match the address on the bill."
+            assert page.input_value("#backupWifInput") == page.input_value("#internalPubkeyInput") == ""
+            assert not [u for _m, u, _b in site.mempool if "/address/" in u], "asked without a press"
+            site.funded.add(bill["address"])
+            page.click("#btnCheckBalance")
+            page.wait_for_selector("#cardStep3:not(.hidden)")
+            page.wait_for_function("() => document.getElementById('feeRate').value === '2'")
+            assert not page.is_visible("#scriptPathHint")
+            page.evaluate(COUNT_SIGNATURES)
+            page.fill("#destAddress", bill["address"])
+            expect_alert(site, page, lambda: page.click("#btnRecover"),
+                         "This is the address of the bill itself. Enter an address of your own wallet.")
+            assert page.evaluate("() => window.__signed") == 0
+            destination = destination or derive_segwit_address_from_privkey(
+                wif_to_private_key(WIF_1)["private_key"], network)["address"]
+            page.fill("#destAddress", destination)
+            shown = page.inner_text("#feeAmount")
+            page.click("#btnRecover")
+            page.wait_for_selector("#cardResult:not(.hidden)")
+            assert shown in page.inner_text("#resultBox"), "paid another fee than was shown"
+            assert_backup_key_spend(site, page, bill, "backup", destination)
+            assert_no_key_left(site, page, bill)
+            prefix = "https://mempool.space/testnet4/" if network == "testnet4" else "https://mempool.space/api/"
+            assert all(u.startswith(prefix) for m, u, _b in site.mempool if m == "POST" or "/address/" in u)
+
+
+def test_changed_backup_file_is_refused(site):
+    def message(part):
+        return f"This backup file is damaged or was changed ({part}). Use another copy of it."
+
+    with site.page() as page, tempfile.TemporaryDirectory() as folder:
+        bill, file, _name = backup_key_bill(page, site.base)
+        other, other_file, _name = backup_key_bill(page, site.base)
+        for b in (bill, other):
+            site.funded.add(b["address"])
+        uncompressed, test_wif = page.evaluate("""hex => [[false, 'mainnet'], [true, 'testnet4']].map(a =>
+            BitcoinCrypto.privateKeyToWif(BitcoinCrypto.hexToBytes(hex), ...a))""", bill["backup_private_key_hex"])
+        wif, public = "segwit_backup_private_key_wif", "bill_public_key_hex"
+        bad_key = "backup key or network"
+        flipped = ("02" if file[public][1] == "3" else "03") + file[public][2:]
+        cases = [("type", v, "type") for v in ("segwit", "taproot", "Segwit_backup", None)]
+        cases += [("network", v, bad_key) for v in ("testnet4", "regtest")]
+        cases += [("network", v, "network") for v in ("constructor", "", None, ["mainnet"])]
+        cases += [(wif, v, bad_key) for v in (uncompressed, test_wif, file[wif][:-1], 7, None, WIF_1[::-1])]
+        cases += [(wif, v, "script") for v in (other_file[wif], WIF_1)]
+        cases += [(wif, bill["private_key_wif"], "public key"), (wif, list(file[wif]), "backup key")]
+        cases += [(public, v, "script") for v in (other_file[public], flipped)]
+        cases += [(public, v, "public key") for v in (
+            "02" + "00" * 31 + "05", file[public][2:], file[public].upper(), [file[public]], None,
+            bill["backup_public_key_hex"])]
+        for field, part in (("script_hex", "script"), ("address", "address"), ("private_descriptor", "descriptor")):
+            cases += [(field, v, part) for v in (other_file[field], file[field][:-1], "<img src=x>", None)]
+        cases += [("address", file["address"].upper(), "address")]
+        # A regtest file on the public site
+        _bill, regtest_file, _name = backup_key_bill(page, site.base, "regtest")
+
+        page.goto(f"{site.base}/recover.html")
+        page.wait_for_selector('#networkSelect option[value="regtest"]', state="detached")
+        page.evaluate(COUNT_SIGNATURES)
+        page.fill("#backupWifInput", "typed before")
+        problem = page.locator("#importProblem")
+        path = pathlib.Path(folder) / "file.json"
+        secrets = [v for b in (bill, other) for k, v in b.items() if "private_key" in k]
+
+        def refused(data, text):
+            path.write_text(json.dumps(data))
+            problem.evaluate("box => box.replaceChildren()")  # not the text of the case before
+            import_file(page, path)
+            page.wait_for_function("t => document.getElementById('importProblem').textContent === t", arg=text)
+            assert problem.is_visible() and page.is_visible("#cardStep1")
+            unchanged = page.input_value("#backupWifInput") == "typed before"
+            assert unchanged, "a refused file changed a field"
+            clean = page.evaluate("() => state.segwitBackup === null") \
+                and not any(s in page.content() for s in secrets)
+            assert clean, "something of a refused file was kept or shown"
+
+        for field, value, part in cases:
+            try:
+                refused({**file, field: value}, message(part))
+                if value is None:
+                    refused({k: v for k, v in file.items() if k != field}, message(part))
+            except Exception:
+                raise AssertionError(f"{field}, for the reason '{part}': not refused as expected") from None
+        refused(regtest_file, "This bill is for regtest, which needs the local server.")
+
+        assert page.evaluate("() => window.__signed") == 0
+        assert not [u for _m, u, _b in site.mempool if "/address/" in u or u.endswith("/tx")]
+        # The unchanged file is taken by the same page.
+        path.write_text(json.dumps(file))
+        import_file(page, path)
+        page.wait_for_selector("#cardStep2:not(.hidden)")
+        assert_no_key_left(site, page, bill, other)
+
+        # And after it a Taproot bill, in the same tab
+        page.click("text=Start Over")
+        page.fill("#backupWifInput", WIF_1)
+        page.fill("#internalPubkeyInput", "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+        page.click("#btnDerive")
+        page.wait_for_selector("#cardStep2:not(.hidden)")
+        assert page.inner_text("#derivedAddress").strip().startswith("bc1p")
+        assert "original Taproot address" in page.inner_text("#addressNote")
 
 
 PICTURE = "**/assets/bill_template.png"
@@ -774,6 +1244,16 @@ TESTS = [
     test_no_backup_replaces_another,
     test_recover_page_sends_segwit_bills_to_the_sweep_page,
     test_recover_page_refuses_other_files,
+    test_p2wsh_addresses,
+    test_fee_counts_the_real_output,
+    test_links_of_older_bills_are_unchanged,
+    test_unknown_type_in_a_link_is_refused,
+    test_backup_key_bill_sweeps_from_its_link,
+    test_typed_key_offers_the_other_address,
+    test_balance_of_an_abandoned_bill_is_dropped,
+    test_wrong_kind_of_key_is_refused,
+    test_backup_file_takes_the_coins_back,
+    test_changed_backup_file_is_refused,
     test_early_click_waits_for_the_picture,
     test_double_click_makes_one_wallet,
     test_choices_changed_during_the_wait,

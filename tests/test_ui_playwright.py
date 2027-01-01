@@ -11,6 +11,8 @@ Tests the full browser UI flow across 4 pages:
   6. Several coins: SegWit, Taproot without and with a backup key, and recovery,
      each address filled and emptied twice
   7. Take the coins of a SegWit bill back with nothing but its downloaded backup
+  8. A SegWit bill with a separate backup key: swept from its link and with the key typed,
+     and taken back with nothing but its backup file, one and several coins each
 
 Requires:
   - Bitcoin Core (bitcoind + bitcoin-cli) installed and in PATH
@@ -46,7 +48,8 @@ ACTION_TIMEOUT = 30_000     # ms — for button clicks that trigger API calls
 STEP_TIMEOUT = 15_000       # ms — for card transitions
 
 sys.path.insert(0, os.path.join(_PROJECT_ROOT, "server"))
-from bitcoin_crypto import generate_segwit_address  # noqa: E402
+from bitcoin_crypto import (  # noqa: E402
+    derive_segwit_backup_address, generate_segwit_address, private_key_to_public_key)
 
 
 # ============================================================
@@ -415,13 +418,21 @@ def recover_funds(page, base_url, backup_wif, internal_pubkey,
 
 COIN = 30_000_000  # sats
 
-# Size of a transaction with n coins and one output, in vB.
+# Size of a transaction with n coins and one output of `out` vB.
 VSIZE = {
-    "segwit": lambda n: 11 + n * 69 + 31,
-    "taproot": lambda n: 11 + n * 58 + 43,
-    "taproot_tweaked": lambda n: 11 + n * 58 + 43,
-    "recovery": lambda n: 11 + n * 107 + 43,
+    "segwit": lambda n, out: 11 + n * 69 + out,
+    "taproot": lambda n, out: 11 + n * 58 + out,
+    "taproot_tweaked": lambda n, out: 11 + n * 58 + out,
+    "recovery": lambda n, out: 11 + n * 107 + 43,
 }
+
+
+def new_destination(p2wsh=False):
+    """(address, size of an output to it in vB)"""
+    if not p2wsh:
+        return generate_segwit_address("regtest")["address"], 31
+    keys = [private_key_to_public_key(os.urandom(32)) for _ in range(2)]
+    return derive_segwit_backup_address(*keys, "regtest")["address"], 43
 
 
 def api(base_url, path, payload):
@@ -438,7 +449,7 @@ def coins_at(base_url, address):
 
 
 def spend_several_coins(page, base_url, kind, index):
-    """Fill an address with 3 coins and empty it, then again with 4."""
+    """Fill an address with 3 coins and empty it, then again with 4, to a P2WSH address."""
     wallet = generate_wallet(page, base_url, index,
                              "taproot_tweaked" if kind == "recovery" else kind)
     address = wallet["address"]
@@ -447,7 +458,7 @@ def spend_several_coins(page, base_url, kind, index):
             api(base_url, "/api/faucet", {"address": address, "amount": COIN / 1e8})
         assert [sats for _, sats in coins_at(base_url, address)] == [COIN] * count, \
             f"{kind}: the address does not hold {count} coins"
-        destination = generate_segwit_address("regtest")["address"]
+        destination, out = new_destination(p2wsh=count == 4)
         label = f"step12_{kind}_{count}_coins"
         if kind == "recovery":
             result = recover_funds(page, base_url, wallet["backup_wif"],
@@ -455,7 +466,7 @@ def spend_several_coins(page, base_url, kind, index):
         else:
             result = sweep_funds(page, base_url, wallet["bill_wif"], address, destination,
                                  tip=False, label=label, kind=kind)
-        fee = VSIZE[kind](count) * 2
+        fee = VSIZE[kind](count, out) * 2
         assert result["fee_sat"] == fee, f"{kind}: fee {result['fee_sat']}, expected {fee}"
         assert result["amount_sat"] == COIN * count - fee, f"{kind}: amount {result['amount_sat']}"
         # One transaction took every coin and is in a block.
@@ -484,6 +495,81 @@ def take_back_with_backup_file(page, base_url, index):
     assert coins_at(base_url, destination) == [(result["txid"], result["amount_sat"])]
     assert coins_at(base_url, backup["address"]) == [], "coins are left"
     print(f"  {result['amount_sat']:,} sats came back")
+
+
+def node(*command):
+    """Ask the node of server.py."""
+    done = subprocess.run(
+        ["bitcoin-cli", "-regtest", "-rpcport=18443", "-rpcuser=test", "-rpcpassword=test", *command],
+        capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, f"bitcoin-cli {command[0]} failed"
+    return done.stdout.strip()
+
+
+def spend_backup_key_bill(page, base_url, how, count):
+    """A SegWit bill with a separate backup key. No page makes one yet, so the code of the site does."""
+    page.goto(f"{base_url}/sweep.html")
+    bill, file = page.evaluate("""() => {
+        const C = BitcoinCrypto, bill = C.generateSegwitBackupAddress('regtest');
+        return [bill, C.buildSegwitBackupFile(C.hexToBytes(bill.backup_private_key_hex),
+            C.hexToBytes(bill.public_key_hex), 'regtest')];
+    }""")
+    address, script, wif = bill["address"], bill["script_hex"], bill["private_key_wif"]
+    del bill
+    for _ in range(count):
+        api(base_url, "/api/faucet", {"address": address, "amount": COIN / 1e8})
+    destination, _out = new_destination(p2wsh=count > 1)
+
+    page.goto("about:blank")
+    if how == "file":
+        page.goto(f"{base_url}/recover.html")
+        page.wait_for_load_state("networkidle")
+        with page.expect_file_chooser() as chooser:
+            page.click("text=Import Backup Recovery")
+        chooser.value.set_files({"name": "backup.json", "mimeType": "application/json",
+                                 "buffer": json.dumps(file).encode()})
+    elif how == "link":
+        page.goto(f"{base_url}/sweep.html#wif={wif}&network=regtest&type=segwit_backup")
+        page.wait_for_load_state("networkidle")
+        page.click("#btnDerive")
+    else:
+        page.goto(f"{base_url}/sweep.html")
+        page.wait_for_load_state("networkidle")
+        page.fill("#wifInput", wif)
+        page.select_option("#networkSelect", "regtest")
+        page.click("#btnDerive")
+        page.click("#btnCheckBalance")
+        page.click("#btnOtherAddress")
+    if how != "typed":
+        page.wait_for_selector("#cardStep2:not(.hidden)", timeout=STEP_TIMEOUT)
+        page.click("#btnCheckBalance")
+    page.wait_for_selector("#cardStep3:not(.hidden)", timeout=STEP_TIMEOUT)
+    assert page.text_content("#derivedAddress") == address, f"{how}: another address"
+
+    page.fill("#destAddress", destination)
+    if how != "file":
+        page.click("#feeRateToggle")
+        page.click("#tipToggle")
+        page.click('.tip-preset[data-pct="0"]')
+    page.fill("#feeRate", "7")
+    page.click("#btnRecover" if how == "file" else "#btnSweep")
+    page.wait_for_selector("#cardResult:not(.hidden)", timeout=ACTION_TIMEOUT)
+    result = extract_result_data(page)
+
+    # The rest is read from the block.
+    tx = json.loads(node("getrawtransaction", result["txid"], "1", node("getbestblockhash")))
+    assert len(tx["vin"]) == count, f"{how}: not all coins were moved"
+    witness = [coin["txinwitness"] for coin in tx["vin"]]
+    for items in witness:
+        assert items[1:] == (["", script] if how == "file" else [script]), f"{how}: signed by another key"
+    fee = COIN * count - result["amount_sat"]
+    assert coins_at(base_url, destination) == [(result["txid"], result["amount_sat"])], f"{how}: another amount"
+    assert coins_at(base_url, address) == [], f"{how}: coins are left"
+    worst = (tx["weight"] + sum(72 - len(items[0]) // 2 for items in witness) + 3) // 4
+    assert fee == result["fee_sat"] == worst * 7, f"{how}: fee {fee}, shown {result['fee_sat']}"
+    assert 7 <= fee / tx["vsize"] < 7 * 1.03, f"{how}: another fee rate than the chosen one"
+    print(f"  {how}: {count} coins, {result['amount_sat']:,} sats, fee {fee}, "
+          f"spent by the {'backup' if how == 'file' else 'bill'} key")
 
 
 # ============================================================
@@ -677,6 +763,12 @@ def main():
         # ---- Step 13: The backup file of a SegWit bill ----
         print("\n--- Step 13: SegWit coins back with only the backup file ---")
         take_back_with_backup_file(page, base_url, 15)
+
+        # ---- Step 14: A SegWit bill with a separate backup key ----
+        print("\n--- Step 14: SegWit bill with a separate backup key ---")
+        for how in ("link", "typed", "file"):
+            for count in (1, 3):
+                spend_backup_key_bill(page, base_url, how, count)
 
         # Check for unexpected dialogs
         assert not dialogs, f"Unexpected dialogs: {dialogs}"
