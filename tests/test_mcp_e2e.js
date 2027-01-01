@@ -22,6 +22,7 @@
 'use strict';
 
 const fs    = require('fs');
+const os    = require('os');
 const path  = require('path');
 const http  = require('http');
 const { execFileSync, execSync, spawn } = require('child_process');
@@ -32,7 +33,13 @@ const { StdioClientTransport } = require(path.join(SDK_ROOT, 'client', 'stdio.js
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const BitcoinCrypto = require(path.join(PROJECT_ROOT, 'js', 'bitcoin_crypto.js'));
-const SERVER_PATH  = path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
+// MCP_BUNDLE_DIR: test an unpacked .mcpb instead. It saves bills in the home folder, so that gets an empty one.
+const BUNDLE_DIR   = process.env.MCP_BUNDLE_DIR;
+const SERVER_PATH  = BUNDLE_DIR ? path.resolve(BUNDLE_DIR, 'server', 'index.js')
+    : path.join(PROJECT_ROOT, 'mcp', 'mcp_server.js');
+if (BUNDLE_DIR) {
+    process.env.HOME = process.env.USERPROFILE = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpb-home-'));
+}
 
 // Guards against tests silently not running. Update when adding or removing one.
 const EXPECTED_TESTS = 13;
