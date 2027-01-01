@@ -983,6 +983,66 @@ def test_second_address_without_coins_changes_nothing(site):
         assert_no_key_left(site, page, bill)
 
 
+def test_answers_in_the_wrong_order(site):
+    """Several requests at once: an old one neither frees the button nor mixes the two addresses.
+
+    The button is disabled during a request, so the test starts the extra ones by calling the
+    function behind it.
+    """
+    for late in ("coins", "failure"):
+        with site.page() as page:
+            bill, _file, _name = backup_key_bill(page, site.base)
+            first = page.evaluate("""hex => BitcoinCrypto.deriveSegwitAddressFromPrivkey(
+                BitcoinCrypto.hexToBytes(hex), 'mainnet').address""", bill["private_key_hex"])
+            site.funded.clear()
+            site.mempool.clear()
+            held = []
+            page.route("**/utxo", lambda route: held.append(route))
+            check, offer = page.locator("#btnCheckBalance"), page.locator("#btnOtherAddress")
+
+            def answer(route, coins):
+                with page.expect_response(route.request.url):
+                    route.fulfill(json=[{"txid": txid, "vout": 0, "value": UTXO_SATS} for txid in coins])
+                page.wait_for_timeout(100)
+
+            def assert_busy():
+                assert check.is_disabled() and check.locator(".spinner").count() == 1, \
+                    "an old answer freed the button during a newer request"
+
+            page.fill("#wifInput", WIF_2)
+            page.click("#btnDerive")
+            check.click()
+            wait_until_held(page, held)
+            page.click("#cardStep2 button:has-text('Start Over')")
+            page.fill("#wifInput", bill["private_key_wif"])
+            page.click("#btnDerive")
+            page.evaluate("() => { checkBalance(); }")
+            wait_until_held(page, held, 2)
+            answer(held[0], ["22" * 32])  # of the bill before
+            assert_busy()
+            page.evaluate("() => { checkBalance(); }")
+            wait_until_held(page, held, 3)
+            answer(held[1], [])
+            assert_busy()
+            offer.click()
+            wait_until_held(page, held, 4)
+            answer(held[3], [UTXO_TXID])  # the second address has coins
+            page.wait_for_selector("#cardStep3:not(.hidden)")
+            assert check.is_enabled() and check.text_content().strip() == "Check Balance"
+            page.evaluate("() => { window.__before = JSON.stringify(state); }")
+            if late == "coins":
+                answer(held[2], ["33" * 32])  # the late one: coins at the first address
+            else:
+                held[2].abort()
+                page.wait_for_timeout(300)
+                assert len(site.problems) == 1 and first in site.problems.pop()
+            same = page.evaluate("() => window.__before === JSON.stringify(state)")
+            assert same, "a late answer for the first address changed the bill"
+            assert page.text_content("#errorBox").startswith("No UTXOs found") and not page.is_visible("#errorBox")
+            finish(page, "#btnSweep")
+            assert_backup_key_spend(site, page, bill, "bill", ADDRESS_1, UTXO_SATS * 99 // 10_000)
+
+
 def test_hint_about_the_kind_only_after_a_choice_by_hand(site):
     """A link knows the kind of its bill, so the page does not send its owner to another one."""
     hint = 'If your bill has no backup key, press "Start Over" and choose "SegWit" instead.'
@@ -1386,6 +1446,7 @@ TESTS = [
     test_backup_key_bill_sweeps_from_its_link,
     test_typed_key_offers_the_other_address,
     test_second_address_without_coins_changes_nothing,
+    test_answers_in_the_wrong_order,
     test_hint_about_the_kind_only_after_a_choice_by_hand,
     test_balance_of_an_abandoned_bill_is_dropped,
     test_wrong_kind_of_key_is_refused,

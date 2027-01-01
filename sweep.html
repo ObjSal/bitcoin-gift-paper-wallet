@@ -1038,17 +1038,22 @@
         }
 
         // Ask for the coins at an address and hand them to act(). Errors are shown, and an answer
-        // that comes after Start Over or another link is dropped. act() alone changes the state.
+        // that comes after Start Over, another link or a change of the address is dropped.
+        // act() alone changes the state.
+        let latestAsk = 0;
         async function askForCoins(address, act, afterError = () => {}) {
             const btn = document.getElementById('btnCheckBalance');
             btn.disabled = true;
             btn.innerHTML = '<div class="spinner"></div>';
             hideError();
 
+            const ask = ++latestAsk;
             const asked = state;
+            const from = state.address;
+            const overtaken = () => state !== asked || state.address !== from;
             try {
                 const data = await fetchUtxos(address, state.network);
-                if (state !== asked) return;
+                if (overtaken()) return;
                 if (data.error) {
                     showError(data.error);
                     afterError();
@@ -1056,12 +1061,14 @@
                 }
                 act(data);
             } catch (err) {
-                if (state !== asked) return;
+                if (overtaken()) return;
                 showError('Request failed: ' + err.message);
                 afterError();
             } finally {
-                btn.disabled = false;
-                btn.innerHTML = 'Check Balance';
+                if (ask === latestAsk) { // otherwise a newer request still uses the button
+                    btn.disabled = false;
+                    btn.innerHTML = 'Check Balance';
+                }
             }
         }
 
