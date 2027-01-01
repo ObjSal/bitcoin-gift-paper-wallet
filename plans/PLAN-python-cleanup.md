@@ -8,9 +8,9 @@ JavaScript.
 
 | What | Used by |
 |---|---|
-| `mcp/mcp_server.py`, `tests/test_mcp_server.py` and its mocks | people who set it up by hand (README, option 3; `docs/mcp_setup.md`). They move to `mcp_server.js` |
+| `mcp/mcp_server.py`, `tests/test_mcp_server.py`, `tests/mocks/mcp_server_*.py` | people who set it up by hand (README, option 3; `docs/mcp_setup.md`). They move to `mcp_server.js` |
 | `server/bill_generator.py`, `server/qr_generator.py` | the above, the routes below, and tests |
-| `/api/generate`, `/api/download`, `/api/sweep`, `/api/sweep/derive`, `/api/recover`, `/api/recover/derive` in `server/server.py` | only `tests/test_e2e_api.py` and `tests/test_server_security.py`; no page calls them |
+| `/api/generate`, `/api/download`, `/api/sweep`, `/api/sweep/derive`, `/api/recover`, `/api/recover/derive` in `server/server.py` | only `tests/test_e2e_api.py`; no page calls them |
 
 ## Keep
 
@@ -19,6 +19,12 @@ JavaScript.
 - `server/bitcoin_crypto.py`, for tests only: a second implementation that checks the JavaScript. The code in
   `docs/broken_private_key_qr.md` also imports `private_key_to_wif` from it, so **its path must not change**.
 - Tests in Python that test the website.
+
+## Also open in `mcp_server.js` (from the review of #16, no key is lost)
+
+- After a crash, a bill with an empty or cut-off picture is listed like a normal one. `bill` should then be null, and
+  `open_wallet_bill` should refuse it before it starts the viewer.
+- When only the picture cannot be saved, the error should name the `.json` that was kept (its file name, never its contents).
 
 ## Order
 
