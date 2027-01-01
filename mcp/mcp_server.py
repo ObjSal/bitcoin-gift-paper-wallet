@@ -6,6 +6,8 @@ Runs locally; private keys never leave this machine.
 """
 
 import base64
+import io
+import itertools
 import json
 import os
 import subprocess
@@ -54,7 +56,38 @@ os.makedirs(BILLS_DIR, exist_ok=True)
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _save_bill(wallet: dict, address_type: str, is_tweaked: bool = False) -> tuple[str, str]:
+def _clean_up(*steps):
+    """Run every step, also after one that fails.
+
+    An error here never hides the one that made the cleanup necessary.
+    """
+    for step in steps:
+        try:
+            step()
+        except OSError:
+            pass
+
+
+def _claim_bill_name(base: str):
+    """Create a new, empty JSON and PNG with one name and return both files, open.
+
+    The name is base, or base-2, base-3 ... when a file with it exists.
+    """
+    for n in itertools.count(1):
+        stem = os.path.join(BILLS_DIR, base if n == 1 else f"{base}-{n}")
+        try:
+            json_file = open(stem + ".json", "x")
+        except FileExistsError:
+            continue
+        try:
+            return json_file, open(stem + ".png", "xb")
+        except OSError as e:
+            _clean_up(json_file.close, lambda: os.unlink(json_file.name))
+            if not isinstance(e, FileExistsError):
+                raise
+
+
+def _save_bill(wallet: dict, address_type: str, wallet_data: dict, is_tweaked: bool = False) -> tuple[str, str]:
     """Render a bill PNG and save companion JSON. Returns (bill_path, json_path)."""
     image = bg.generate_bill_image(
         address=wallet["address"],
@@ -62,20 +95,33 @@ def _save_bill(wallet: dict, address_type: str, is_tweaked: bool = False) -> tup
         address_type=address_type,
         is_tweaked=is_tweaked,
     )
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"wallet_{address_type}_{timestamp}.png"
-    bill_path = os.path.join(BILLS_DIR, filename)
-    image.save(bill_path)
-    return bill_path
+    png = io.BytesIO()
+    image.save(png, format="PNG")
+    now = datetime.now()
+    metadata = json.dumps({"generated_at": now.isoformat(), **wallet_data}, indent=2)
 
-
-def _save_metadata(bill_path: str, wallet_data: dict) -> str:
-    """Save wallet metadata JSON alongside the bill PNG."""
-    json_path = bill_path.replace(".png", ".json")
-    metadata = {"generated_at": datetime.now().isoformat(), **wallet_data}
-    with open(json_path, "w") as f:
-        json.dump(metadata, f, indent=2)
-    return json_path
+    # The JSON claims the name and is on the disk before the picture is written,
+    # because it holds every key. Nothing is written before both files are ours,
+    # so a key never ends up next to another bill.
+    json_file, bill_file = _claim_bill_name(f"wallet_{address_type}_{now.strftime('%Y%m%d_%H%M%S')}")
+    json_saved = bill_saved = False
+    try:
+        json_file.write(metadata)
+        json_file.flush()
+        os.fsync(json_file.fileno())
+        json_saved = True
+        bill_file.write(png.getvalue())
+        bill_file.flush()
+        os.fsync(bill_file.fileno())
+        bill_saved = True
+    finally:
+        # Both files are from this call. A complete JSON is never deleted.
+        _clean_up(json_file.close, bill_file.close)
+        if not bill_saved:
+            _clean_up(lambda: os.unlink(bill_file.name))
+        if not json_saved:
+            _clean_up(lambda: os.unlink(json_file.name))
+    return bill_file.name, json_file.name
 
 
 def _open_file(path: str):
@@ -444,15 +490,13 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
         open_preview = arguments.get("open_preview", False)
 
         wallet = bc.generate_segwit_address(network=network)
-        bill_path = _save_bill(wallet, address_type="segwit")
-
         wallet_data = {
             "type": "SegWit P2WPKH",
             "network": network,
             "address": wallet["address"],
             "private_key_wif": wallet["private_key_wif"],
         }
-        json_path = _save_metadata(bill_path, wallet_data)
+        bill_path, json_path = _save_bill(wallet, address_type="segwit", wallet_data=wallet_data)
 
         if open_preview:
             _open_file(bill_path)
@@ -488,7 +532,6 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
         # Override wallet WIF for bill generation
         wallet_for_bill = dict(wallet)
         wallet_for_bill["private_key_wif"] = bill_wif
-        bill_path = _save_bill(wallet_for_bill, address_type="taproot", is_tweaked=is_tweaked)
 
         wallet_data = {
             "type": "Taproot P2TR",
@@ -504,7 +547,8 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
             wallet_data["tweaked_private_key_hex"] = wallet.get("tweaked_private_key_hex", "")
             wallet_data["script_tree_hash"] = wallet.get("script_tree_hash", "")
 
-        json_path = _save_metadata(bill_path, wallet_data)
+        bill_path, json_path = _save_bill(
+            wallet_for_bill, address_type="taproot", wallet_data=wallet_data, is_tweaked=is_tweaked)
 
         if open_preview:
             _open_file(bill_path)

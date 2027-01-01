@@ -138,7 +138,7 @@ To disable regtest (use only mainnet/testnet4), set `REGTEST_SERVER_URL` to an e
 | `list_generated_wallets` | List all previously generated bills with metadata |
 | `open_wallet_bill` | Reopen a specific bill by filename |
 
-Generated bills are saved to `generated-bills/` in the project root (or `~/bitcoin-gift-wallet/generated-bills/` in bundle mode).
+Generated bills are saved to `generated-bills/` in the project root (or `~/bitcoin-gift-wallet/generated-bills/` in bundle mode). An existing bill is never overwritten: when two bills have the same type and second, the second one's name ends in `-2`.
 
 ---
 

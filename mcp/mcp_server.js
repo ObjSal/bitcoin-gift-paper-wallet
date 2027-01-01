@@ -203,6 +203,37 @@ async function getTemplate() {
     return _templateImg;
 }
 
+// Runs every step, also after one that fails. An error here never hides the one
+// that made the cleanup necessary.
+function cleanUp(...steps) {
+    for (const step of steps) {
+        try { step(); } catch (_) { /* go on with the next step */ }
+    }
+}
+
+// Creates a new, empty JSON and PNG with one name and returns both, open. The
+// name is base, or base-2, base-3 ... when a file with it exists.
+function claimBillName(base) {
+    for (let n = 1; ; n++) {
+        const stem = path.join(BILLS_DIR, n === 1 ? base : `${base}-${n}`);
+        const jsonPath = `${stem}.json`;
+        const billPath = `${stem}.png`;
+        let jsonFd;
+        try {
+            jsonFd = fs.openSync(jsonPath, 'wx');
+        } catch (e) {
+            if (e.code === 'EEXIST') continue;
+            throw e;
+        }
+        try {
+            return { jsonPath, jsonFd, billPath, billFd: fs.openSync(billPath, 'wx') };
+        } catch (e) {
+            cleanUp(() => fs.closeSync(jsonFd), () => fs.unlinkSync(jsonPath));
+            if (e.code !== 'EEXIST') throw e;
+        }
+    }
+}
+
 async function saveBill(address, wif, addressType, isTweaked, network, walletData) {
     const templateImg = await getTemplate();
     const canvas      = createCanvas(BillGenerator.BILL_WIDTH, BillGenerator.BILL_HEIGHT);
@@ -213,18 +244,32 @@ async function saveBill(address, wif, addressType, isTweaked, network, walletDat
         addressType, isTweaked, network
     );
 
-    const ts       = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const filename = `wallet_${addressType}_${ts}.png`;
-    const outPath  = path.join(BILLS_DIR, filename);
+    const png      = canvas.toBuffer('image/png');
+    const now      = new Date().toISOString();
+    const metadata = JSON.stringify(Object.assign({ generated_at: now }, walletData), null, 2);
 
-    fs.writeFileSync(outPath, canvas.toBuffer('image/png'));
+    // The JSON claims the name and is on the disk before the picture is written,
+    // because it holds every key. Nothing is written before both files are ours,
+    // so a key never ends up next to another bill.
+    const ts = now.replace(/[:.]/g, '-').slice(0, 19);
+    const { jsonPath, jsonFd, billPath, billFd } = claimBillName(`wallet_${addressType}_${ts}`);
+    let jsonSaved = false;
+    let billSaved = false;
+    try {
+        fs.writeFileSync(jsonFd, metadata);
+        fs.fsyncSync(jsonFd);
+        jsonSaved = true;
+        fs.writeFileSync(billFd, png);
+        fs.fsyncSync(billFd);
+        billSaved = true;
+    } finally {
+        // Both files are from this call. A complete JSON is never deleted.
+        cleanUp(() => fs.closeSync(jsonFd), () => fs.closeSync(billFd));
+        if (!billSaved) cleanUp(() => fs.unlinkSync(billPath));
+        if (!jsonSaved) cleanUp(() => fs.unlinkSync(jsonPath));
+    }
 
-    // Always save companion JSON with wallet metadata
-    const jsonPath = outPath.replace(/\.png$/, '.json');
-    const metadata = Object.assign({ generated_at: new Date().toISOString() }, walletData);
-    fs.writeFileSync(jsonPath, JSON.stringify(metadata, null, 2));
-
-    return { billPath: outPath, jsonPath };
+    return { billPath, jsonPath };
 }
 
 function openFile(filePath) {
