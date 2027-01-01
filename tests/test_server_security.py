@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Security hardening checks for the local HTTP server."""
 
+import http.client
 import os
+import pathlib
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server"))
 
+import server  # noqa: E402
 from server import ReusableTCPServer, WalletHandler, _is_local_origin  # noqa: E402
 
 
@@ -104,8 +108,93 @@ def test_routes():
         httpd.server_close()
 
 
+def check_bills_hidden(root, hidden, served):
+    """Ask a server for the folder root. The paths go out exactly as written."""
+    old_root, server._PROJECT_ROOT = server._PROJECT_ROOT, str(root)
+    httpd = ReusableTCPServer(("127.0.0.1", 0), WalletHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def ask(method, path):
+        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+        try:
+            conn.putrequest(method, path)
+            conn.endheaders()
+            resp = conn.getresponse()
+            return resp.status, [h for h in resp.getheaders() if h[0] != "Date"], resp.read()
+        finally:
+            conn.close()
+
+    try:
+        wrong = []
+        for method in ("GET", "HEAD"):
+            nothing = ask(method, "/no-such-file")
+            assert nothing[0] == 404
+            # The whole answer is that of a missing file, so it tells nothing about the name.
+            wrong += [f"{method} {path}: {answer[0]}" for path in hidden
+                      for answer in [ask(method, path)] if answer != nothing]
+            wrong += [f"{method} {path}: {status}, should be served" for path in served
+                      for status in [ask(method, path)[0]] if status != 200]
+        assert not wrong, "; ".join(wrong)
+    finally:
+        server._PROJECT_ROOT = old_root
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_saved_bills():
+    """generated-bills/ is never handed out. The test makes its own and never touches the real one."""
+    with tempfile.TemporaryDirectory() as tmp:
+        # The project may lie below a folder with the same name.
+        root = pathlib.Path(tmp, "generated-bills", "project")
+        bills = root / "generated-bills"
+        # On a file system that ignores capitals, two of these are one folder.
+        for folder in (bills, root / "GENERATED-BILLS", root / "other" / "generated-bills", root / "js", root / "page"):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "marker.txt").write_text("harmless")
+        (bills / "sub").mkdir()
+        (bills / "sub" / "marker.txt").write_text("harmless")
+        for name in ("index.html", "js/code.js", "generated-bills.txt"):
+            (root / name).write_text("harmless")
+        (root / "link").symlink_to(bills)
+        (root / "js" / "link.txt").symlink_to(bills / "marker.txt")
+        (root / "js" / "good.txt").symlink_to(root / "index.html")
+        (root / "page" / "index.html").symlink_to(bills / "marker.txt")
+
+        served = ["/index.html", "/js/code.js", "/js/", "/js/good.txt", "/generated-bills.txt", "/page/marker.txt"]
+        folders = ["/generated-bills", "/GENERATED-BILLS", "/Generated-Bills", "/%67enerated-bills", "/generated%2Dbills",
+                   "//generated-bills", "/./generated-bills", "/js/../generated-bills", "/js/%2e%2e/generated-bills",
+                   "/generated-bills/../generated-bills", "/generated-bills/sub", "/other/generated-bills", "/link"]
+        hidden = [folder + end for folder in folders
+                  for end in ("", "/", "?a=b", "/marker.txt", "//marker.txt", "%2Fmarker.txt", "/marker.txt?a=b",
+                              "/marker.txt/", "/missing.txt")]
+        hidden += ["/js/link.txt", "/page/"]
+        check_bills_hidden(root, hidden, served)
+        print(f"OK  generated-bills/ answers like a missing file ({len(hidden)} paths, GET and HEAD)")
+
+        # The folder is a link: its target is refused under its own name too.
+        root = pathlib.Path(tmp, "linked")
+        for folder in (root / "private", root / "js", pathlib.Path(tmp, "outside")):
+            folder.mkdir(parents=True)
+            (folder / "marker.txt").write_text("harmless")
+        for target in (root / "private", pathlib.Path(tmp, "outside")):
+            (root / "generated-bills").symlink_to(target)
+            (root / "link").symlink_to(target)
+            names = ["generated-bills", "link"] + (["private"] if target.parent == root else [])
+            check_bills_hidden(root, [f"/{name}{end}" for name in names
+                                      for end in ("", "/", "/marker.txt", "/missing.txt")], ["/js/marker.txt"])
+            (root / "generated-bills").unlink()
+            (root / "link").unlink()
+        print("OK  the target of a linked generated-bills is refused too")
+
+        # No such folder: the same answer, and the rest is served.
+        check_bills_hidden(root, ["/generated-bills", "/generated-bills/", "/generated-bills/marker.txt"],
+                           ["/js/marker.txt", "/private/marker.txt"])
+        print("OK  without the folder the answer is the same")
+
+
 if __name__ == "__main__":
     test_is_local_origin()
     test_cors_and_bind_headers()
     test_routes()
+    test_saved_bills()
     print("\nAll server security checks passed.")

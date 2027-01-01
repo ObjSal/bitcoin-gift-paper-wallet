@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse
 from urllib.request import urlopen, Request
@@ -330,6 +331,29 @@ def _is_local_origin(origin):
     return host in ("localhost", "127.0.0.1", "::1")
 
 
+def _is_saved_bill(path, root):
+    """Return True if path leads to a generated-bills folder or into one.
+
+    Looks at the real file behind links. A folder with that name is refused
+    anywhere in the project (another checkout can lie there) and in any
+    capitals. samefile finds the folder when it is itself a link.
+    """
+    try:
+        root = Path(root).resolve()
+        bills = root / "generated-bills"
+        real = Path(path).resolve()
+        for folder in (real, *real.parents):
+            if folder == root:
+                return False
+            if folder.name.casefold() == bills.name:
+                return True
+            if folder.exists() and bills.exists() and folder.samefile(bills):
+                return True
+        return False
+    except (OSError, ValueError, RuntimeError):
+        return True  # cannot tell, so not served
+
+
 class WalletHandler(SimpleHTTPRequestHandler):
     """HTTP request handler for the wallet generator."""
 
@@ -354,6 +378,19 @@ class WalletHandler(SimpleHTTPRequestHandler):
         if allowed:
             self.send_header("Access-Control-Allow-Origin", allowed)
             self.send_header("Vary", "Origin")
+
+    def send_head(self):
+        """Every file for GET and HEAD comes through here, except the four
+        pages that do_GET names. Saved bills hold private keys: they get the
+        answer of a file that does not exist, whether they do or not.
+        """
+        path = self.translate_path(self.path)
+        # For a folder, the base class serves the index page in it.
+        if any(_is_saved_bill(os.path.join(path, name), self.directory)
+               for name in ("", "index.html", "index.htm")):
+            self.send_error(404, "File not found")
+            return None
+        return super().send_head()
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -561,8 +598,8 @@ def run_server(port=8080, regtest=False, bind="127.0.0.1"):
     """Start the HTTP server, optionally with a managed regtest node.
 
     Binds to localhost by default: the server hands out every file of the
-    project, also the keys in generated-bills/. Pass bind='0.0.0.0' to listen
-    on all interfaces.
+    project except the saved bills in generated-bills/. Pass bind='0.0.0.0'
+    to listen on all interfaces.
     """
     global _regtest_node
 
@@ -592,8 +629,9 @@ def run_server(port=8080, regtest=False, bind="127.0.0.1"):
         print(f"  Faucet:    http://{host_label}:{port}/faucet.html")
         print(f"\n  Mode: REGTEST (test coins, no real value)")
     if bind == "0.0.0.0":
-        print("\n  WARNING: Bound to all interfaces. Everyone on the network can")
-        print("  read the files of this project, also the keys in generated-bills/.")
+        print("\n  WARNING: Bound to all interfaces. Everyone on the network can use")
+        print("  this server and read every file of this project, except the folder")
+        print("  generated-bills/. Keep no copies of bills elsewhere in the project.")
     print("\nPress Ctrl+C to stop")
 
     def stop(_signal, _frame):
