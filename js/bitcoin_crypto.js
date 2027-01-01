@@ -1285,6 +1285,87 @@ function segwitBackupPrivateDescriptor(billPubkey, backupPrivkeyBytes, network) 
     return `${descriptor}#${descriptorChecksum(descriptor)}`;
 }
 
+/**
+ * Read a WIF of a bill with a backup key, or of its backup key. Returns the 32 raw bytes.
+ * These keys are always compressed, and a key of another network is never used.
+ */
+function segwitBackupKeyFromWif(wif, network) {
+    _networkHrp(network); // refuses an unknown network
+    const { privateKey, compressed, mainnet } = wifToPrivateKey(wif);
+    if (mainnet !== (network === 'mainnet')) {
+        throw new Error(mainnet ? 'This key is for mainnet. Choose that network.'
+            : 'This key is for a test network. Choose that network.');
+    }
+    if (!compressed) {
+        const error = new Error('This key cannot belong to a bill with a backup key. ' +
+            'Check the key and the address type.');
+        error.code = 'uncompressed'; // for a page that says it in other words
+        throw error;
+    }
+    return privateKey;
+}
+
+/**
+ * The contents of the backup file, in this order. Whoever has it can spend the coins.
+ * It is made from the backup key alone, so the bill's private key cannot get into it.
+ */
+function buildSegwitBackupFile(backupPrivkeyBytes, billPubkey, network) {
+    const { address, script } = deriveSegwitBackupFromBackupKey(backupPrivkeyBytes, billPubkey, network);
+    return {
+        warning: 'Whoever has this file can take the coins on this bill.',
+        address,
+        network,
+        type: SEGWIT_BACKUP_TYPE,
+        segwit_backup_private_key_wif: privateKeyToWif(backupPrivkeyBytes, true, network),
+        bill_public_key_hex: bytesToHex(billPubkey),
+        script_hex: bytesToHex(script),
+        private_descriptor: segwitBackupPrivateDescriptor(billPubkey, backupPrivkeyBytes, network),
+    };
+}
+
+/**
+ * Name of that file. The other two backups start with "backup_recovery_" and "bill_private_key_".
+ */
+function segwitBackupFileName(address) {
+    return `segwit_backup_key_${address.substring(0, 12)}.json`;
+}
+
+/**
+ * Check the parsed contents of a backup file and derive everything from its two keys.
+ * Throws if anything in the file differs from that. The error names the part, never its value.
+ */
+function readSegwitBackupFile(data) {
+    const refuse = reason => {
+        throw new Error(`This backup file is damaged or was changed: ${reason}. Use another copy of the file.`);
+    };
+    if (data.type !== SEGWIT_BACKUP_TYPE) refuse('its type is wrong');
+    if (!['mainnet', 'testnet4', 'regtest'].includes(data.network)) refuse('its network is not known');
+
+    let backupPrivkey;
+    try {
+        backupPrivkey = segwitBackupKeyFromWif(data.segwit_backup_private_key_wif, data.network);
+    } catch { refuse('its backup key is not valid for its network'); }
+
+    if (!/^0[23][0-9a-f]{64}$/.test(data.bill_public_key_hex)) refuse('its public key is not valid');
+    let billPubkey, right;
+    try {
+        billPubkey = hexToBytes(data.bill_public_key_hex);
+        right = buildSegwitBackupFile(backupPrivkey, billPubkey, data.network);
+    } catch { refuse('its public key is not valid'); }
+
+    for (const [field, reason] of [
+        ['segwit_backup_private_key_wif', 'its backup key is not valid'],
+        ['bill_public_key_hex', 'its public key is not valid'],
+        ['script_hex', 'its script does not fit its keys'],
+        ['address', 'its address does not fit its keys'],
+        ['private_descriptor', 'its descriptor does not fit its keys'],
+    ]) {
+        if (data[field] !== right[field]) refuse(reason);
+    }
+    return Object.assign(deriveSegwitBackupFromBackupKey(backupPrivkey, billPubkey, data.network),
+        { backupPrivkey, network: data.network });
+}
+
 
 // ============================================================
 // Verification utilities
@@ -1299,6 +1380,8 @@ function verifyAddress(address) {
 
     if (witver === 0 && witprog.length === 20) {
         return { type: 'p2wpkh', witness_version: 0, program: bytesToHex(witprog), spec };
+    } else if (witver === 0 && witprog.length === 32 && spec === 'bech32') {
+        return { type: 'p2wsh', witness_version: 0, program: bytesToHex(witprog), spec };
     } else if (witver === 1 && witprog.length === 32) {
         return { type: 'p2tr', witness_version: 1, program: bytesToHex(witprog), spec };
     }
@@ -1339,12 +1422,15 @@ function verifyKeypair(privkeyHex, address) {
  * Used in transaction construction (Phase 3).
  */
 function _addressToScriptpubkey(address) {
-    const { hrp, witver, witprog } = bech32Decode(address);
+    const { hrp, witver, witprog, spec } = bech32Decode(address);
     if (hrp === null) throw new Error(`Invalid address: ${address}`);
 
     if (witver === 0 && witprog.length === 20) {
         // P2WPKH: OP_0 PUSH20 <hash>
         return concatBytes(new Uint8Array([0x00, 0x14]), witprog);
+    } else if (witver === 0 && witprog.length === 32 && spec === 'bech32') {
+        // P2WSH: OP_0 PUSH32 <hash of the script>
+        return concatBytes(new Uint8Array([0x00, 0x20]), witprog);
     } else if (witver === 1 && witprog.length === 32) {
         // P2TR: OP_1 PUSH32 <key>
         return concatBytes(new Uint8Array([0x51, 0x20]), witprog);
@@ -2044,8 +2130,27 @@ function segwitBackupSweepVsize(withBackupKey, nInputs, outputAddresses) {
 }
 
 /**
+ * Throw unless these coins can pay these outputs. Coins come from a server, so their form is checked too.
+ */
+function _checkCoinsAndOutputs(utxos, outputs) {
+    const isAmount = value => Number.isSafeInteger(value) && value > 0;
+    if (utxos.length === 0) throw new Error('There are no coins to spend');
+    for (const { txid, vout, value_sat } of utxos) {
+        const valid = typeof txid === 'string' && /^[0-9a-f]{64}$/i.test(txid)
+            && Number.isInteger(vout) && vout >= 0 && vout <= 0xFFFFFFFF && isAmount(value_sat);
+        if (!valid) throw new Error('The list of coins is not valid');
+    }
+    if (!outputs.every(out => isAmount(out.value))) throw new Error('An amount to send is not valid');
+    const sum = values => values.reduce((total, value) => total + BigInt(value), 0n);
+    if (sum(outputs.map(out => out.value)) > sum(utxos.map(u => u.value_sat))) {
+        throw new Error('The amounts to send are higher than the coins');
+    }
+}
+
+/**
  * Build a fully signed sweep transaction of a SegWit bill with a backup key.
- * privkeyBytes: the bill's key or the backup key. Throws before signing if it is neither.
+ * privkeyBytes: the bill's key or the backup key. Throws before signing if it is neither,
+ * and if the coins or the amounts are not valid.
  * utxos: array of { txid: hex string, vout: number, value_sat: number }
  */
 function buildSignedSegwitBackupSweepTx(privkeyBytes, billPubkey, backupPubkey,
@@ -2059,12 +2164,6 @@ function buildSignedSegwitBackupSweepTx(privkeyBytes, billPubkey, backupPubkey,
     }
     const scriptcode = _serializeWitnessItem(script);
 
-    const inputs = utxos.map(u => ({
-        txid: hexToBytes(u.txid).reverse(),  // internal byte order
-        vout: u.vout,
-        sequence: 0xFFFFFFFD,
-    }));
-
     const destSpk = _addressToScriptpubkey(destAddress);
     const outputs = [{ value: destValue, scriptPubKey: destSpk }];
     if (extraOutputs) {
@@ -2072,6 +2171,13 @@ function buildSignedSegwitBackupSweepTx(privkeyBytes, billPubkey, backupPubkey,
             outputs.push({ value: eo.value, scriptPubKey: _addressToScriptpubkey(eo.address) });
         }
     }
+    _checkCoinsAndOutputs(utxos, outputs);
+
+    const inputs = utxos.map(u => ({
+        txid: hexToBytes(u.txid).reverse(),  // internal byte order
+        vout: u.vout,
+        sequence: 0xFFFFFFFD,
+    }));
 
     // Sign each input
     const signatures = [];
@@ -2203,6 +2309,10 @@ const BitcoinCrypto = {
     descriptorChecksum,
     segwitBackupDescriptor,
     segwitBackupPrivateDescriptor,
+    segwitBackupKeyFromWif,
+    buildSegwitBackupFile,
+    segwitBackupFileName,
+    readSegwitBackupFile,
     segwitBackupSweepVsize,
     buildSignedSegwitBackupSweepTx,
 

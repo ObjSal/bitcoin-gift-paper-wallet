@@ -118,6 +118,14 @@ A SegWit bill has no second key. **Download Backup** saves `bill_private_key_<st
 - **Whoever has the file can take the coins** until the recipient moves them. Move it somewhere safe: the Downloads folder is often copied to a cloud service.
 - **To get the coins back**: enter the key from the file on the sweep page, not the recover page, and choose SegWit and the network from the file.
 
+### SegWit Backup Key (in preparation)
+
+A SegWit bill with a separate backup key. No page makes one yet; the sweep and recover pages already handle it.
+
+- **The bill** opens with the sweep page, type `segwit_backup`. Its address differs from the usual SegWit address of the same key, so other wallets show 0.
+- **The backup file**, `segwit_backup_key_<start of the address>.json`, holds the backup key and not the bill's key. Import it on the recover page. Whoever has the file can take the coins.
+- **Which key spent the coins** shows in the transaction: each input's witness has two items for the bill's key, and three, the middle one empty, for the backup key. This is a strong hint, not proof: the backup key can be computed from the bill's key.
+
 ### Networks
 
 | Network | SegWit | Taproot | UTXO Source |
@@ -325,7 +333,7 @@ Once the MCP server is installed, try asking Claude:
 |------|-------------|
 | **Generator** (`index.html`) | Create wallets and print bills — SegWit (P2WPKH) or Taproot (P2TR) |
 | **Sweep** (`sweep.html`) | Recipient enters the private key from the bill to send funds to their own wallet |
-| **Recover** (`recover.html`) | Giver uses the backup key of a Taproot bill to recover funds via script-path spend |
+| **Recover** (`recover.html`) | Giver uses the backup key of a Taproot bill, or the backup file of a SegWit bill with a backup key, to recover funds |
 | **Faucet** (`faucet.html`) | Fund addresses with test Bitcoin on a local regtest network (requires server) |
 | **Donate** (`donate.html`) | Support the project with a Bitcoin donation |
 
@@ -364,7 +372,7 @@ tests/
     test_server_security.py         # Local server bind/CORS/CSP checks
     test_pages_static.py            # GitHub Pages static-site simulation
     test_regtest_spending.py        # On-chain spending tests
-    test_segwit_backup_key.py       # SegWit bill with a separate backup key (regtest; no page uses it yet)
+    test_segwit_backup_key.py       # SegWit bill with a separate backup key (regtest)
     test_ui_playwright.py           # Playwright browser UI test (regtest)
     test_broken_bill_rescue.py      # Rescue steps of docs/broken_private_key_qr.md (regtest)
     test_ui_playwright_testnet4.py  # Testnet4 Playwright test (manual / not in CI)

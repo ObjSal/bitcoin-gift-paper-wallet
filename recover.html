@@ -296,6 +296,8 @@
 
         .hidden { display: none; }
 
+        #importStatus { white-space: nowrap; }
+
         .spinner {
             display: inline-block;
             width: 18px;
@@ -397,8 +399,12 @@
             and internal public key (both shown in the generator, NOT printed on the bill)
             to recover funds via script-path spending. Only use this if the recipient has
             lost their bill or you need to reclaim the funds.
-            <span style="display: block; margin-top: 0.6rem;">For a SegWit bill (address starts with bc1q), open your backup file, copy the key, and paste it on the
-            <a href="sweep.html" style="color: var(--btc-orange);">sweep page</a>.</span>
+            <span style="display: block; margin-top: 0.6rem;">What to do with your backup file, by its name:</span>
+            <ul style="margin: 0.3rem 0 0; padding-left: 1.2rem;">
+                <li>"backup_recovery_&hellip;" or "segwit_backup_key_&hellip;": import it below.</li>
+                <li style="margin-top: 0.3rem;">"bill_private_key_&hellip;": open it, copy the key, and paste it on the
+                <a href="sweep.html" style="color: var(--btc-orange);">sweep page</a>.</li>
+            </ul>
         </div>
 
         <!-- Step 1: Enter backup key + internal pubkey -->
@@ -459,7 +465,7 @@
                 <div class="info-label">Reconstructed Address</div>
                 <div class="info-value" id="derivedAddress"></div>
             </div>
-            <p style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 1rem;">
+            <p id="addressNote" style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 1rem;">
                 This should match the original Taproot address that was funded.
             </p>
 
@@ -470,8 +476,6 @@
                 </div>
             </div>
 
-            <div id="errorBox" class="info-box error hidden"></div>
-
             <div class="action-bar">
                 <button class="btn btn-primary" id="btnCheckBalance" onclick="checkBalance()">
                     Check Balance
@@ -480,6 +484,8 @@
                     Start Over
                 </button>
             </div>
+
+            <div id="errorBox" class="info-box error hidden" style="margin-top: 1rem; margin-bottom: 0;"></div>
         </div>
 
         <!-- Step 3: Recover to destination -->
@@ -514,7 +520,7 @@
                         <span class="fee-value" id="feeHigh">&mdash;</span>
                     </button>
                 </div>
-                <div class="hint" style="margin-top: 0.3rem;">
+                <div class="hint" id="scriptPathHint" style="margin-top: 0.3rem;">
                     Script-path spends are larger than key-path (~107 vB/input vs ~58 vB/input).
                 </div>
             </div>
@@ -696,11 +702,14 @@
         }
 
         // Says why a file was refused, and nothing of what is in it: it can hold a key.
-        function showImportProblem(isSegwitBackup) {
+        // problem: the text to show, or null for the usual ones
+        function showImportProblem(isSegwitBackup, problem = null) {
             const box = document.getElementById('importProblem');
             document.getElementById('importStatus').textContent = '';
             const parts = [];
-            if (isSegwitBackup) {
+            if (problem) {
+                parts.push(problem);
+            } else if (isSegwitBackup) {
                 const link = document.createElement('a');
                 link.href = 'sweep.html';
                 link.textContent = 'sweep page';
@@ -708,13 +717,37 @@
                 parts.push('This is the backup of a SegWit bill. Open the file in a text editor, ' +
                     'copy the key after "bill_private_key_wif", and paste it on the ', link, '.');
             } else {
-                parts.push('This is not a backup recovery file. Choose the file whose name starts ' +
-                    'with "backup_recovery_", or type the two values below.');
+                parts.push('This is not a backup file that this page can read. Choose the file whose name ' +
+                    'starts with "backup_recovery_" (Taproot) or "segwit_backup_key_" (SegWit with a ' +
+                    'backup key). For a Taproot bill you can also type the two values below.');
             }
             // Shown empty first: screen readers announce text that arrives in a visible alert.
             box.replaceChildren();
             box.classList.remove('hidden');
             setTimeout(() => box.replaceChildren(...parts), 100);
+        }
+
+        // The backup of a SegWit bill with a backup key. Everything comes from the file, so nothing is typed.
+        function importSegwitBackup(data) {
+            let bill;
+            try {
+                bill = BitcoinCrypto.readSegwitBackupFile(data);
+            } catch (err) {
+                showImportProblem(false, err.message);
+                return;
+            }
+            const select = document.getElementById('networkSelect');
+            if (!select.querySelector('option[value="' + bill.network + '"]')) {
+                showImportProblem(false, 'This bill is for regtest, a local test network. Open this page from the ' +
+                    'local test server, then import the file again.');
+                return;
+            }
+            reset();
+            select.value = bill.network;
+            fetchFeePresets();
+            state.segwitBackup = bill;
+            state.network = bill.network;
+            showAddress(bill.address);
         }
 
         function importBackupRecovery(event) {
@@ -728,6 +761,11 @@
                 try {
                     let data = null;
                     try { data = JSON.parse(e.target.result); } catch { /* not JSON: refused below */ }
+
+                    if (data?.type === BitcoinCrypto.SEGWIT_BACKUP_TYPE || data?.segwit_backup_private_key_wif) {
+                        importSegwitBackup(data);
+                        return;
+                    }
 
                     if (!data?.backup_private_key_wif) {
                         showImportProblem(data?.type === 'segwit' || !!data?.bill_private_key_wif);
@@ -767,6 +805,7 @@
             internalPubkeyX: null,
             outputParity: null,
             inputScriptpubkey: null,
+            segwitBackup: null,  // what readSegwitBackupFile returned; null for a Taproot bill
             utxos: [],
             totalSat: 0,
             nInputs: 0,
@@ -802,6 +841,7 @@
             state = { backupWif: null, internalPubkeyHex: null, network: null,
                       address: null, backupPrivkeyBytes: null, backupPubkeyX: null,
                       internalPubkeyX: null, outputParity: null, inputScriptpubkey: null,
+                      segwitBackup: null,
                       utxos: [], totalSat: 0, nInputs: 0 };
             document.getElementById('backupWifInput').value = '';
             document.getElementById('importProblem').classList.add('hidden');
@@ -812,6 +852,25 @@
             setStep(1);
             showCard('cardStep1');
             hideError();
+        }
+
+        const TAPROOT_NOTE = document.getElementById('addressNote').textContent;
+
+        // Step 2, for both kinds of bill
+        function showAddress(address) {
+            const isSegwit = state.segwitBackup !== null;
+            state.address = address;
+            state.inputScriptpubkey = BitcoinCrypto._addressToScriptpubkey(address);
+
+            document.getElementById('derivedAddress').textContent = address;
+            document.getElementById('addressNote').textContent =
+                isSegwit ? 'This should match the address on the bill.' : TAPROOT_NOTE;
+            document.getElementById('scriptPathHint').classList.toggle('hidden', isSegwit);
+            document.getElementById('balanceInfo').classList.add('hidden');
+            hideError();
+
+            setStep(2);
+            showCard('cardStep2');
         }
 
         async function deriveAddress() {
@@ -850,19 +909,12 @@
                 state.backupWif = backupWif;
                 state.internalPubkeyHex = internalPubkey;
                 state.network = network;
-                state.address = address;
                 state.backupPrivkeyBytes = backupPrivkey;
                 state.backupPubkeyX = backupPubX;
                 state.internalPubkeyX = internalPubX;
                 state.outputParity = parity;
-                state.inputScriptpubkey = BitcoinCrypto._addressToScriptpubkey(address);
-
-                document.getElementById('derivedAddress').textContent = address;
-                document.getElementById('balanceInfo').classList.add('hidden');
-                hideError();
-
-                setStep(2);
-                showCard('cardStep2');
+                state.segwitBackup = null;
+                showAddress(address);
 
             } catch (err) {
                 alert('Error: ' + err.message);
@@ -878,8 +930,10 @@
             btn.innerHTML = '<div class="spinner"></div>';
             hideError();
 
+            const asked = state;
             try {
                 const data = await fetchUtxos(state.address, state.network);
+                if (state !== asked) return; // started over during the request
 
                 if (data.error) {
                     showError(data.error);
@@ -891,7 +945,7 @@
                 state.nInputs = data.count;
 
                 if (data.count === 0) {
-                    showError('No UTXOs found at this address. The balance is 0.');
+                    showError('No coins found at this address.');
                     document.getElementById('balanceInfo').classList.add('hidden');
                     return;
                 }
@@ -913,14 +967,28 @@
             }
         }
 
+        // The rate for the fee, both shown and paid
+        function getFeeRate() {
+            const rate = parseInt(document.getElementById('feeRate').value);
+            return rate > 0 ? rate : 10;
+        }
+
+        document.getElementById('destAddress').addEventListener('input', () => updateFeeEstimate());
+
         function estimateVsize() {
             const n = state.nInputs;
+            if (state.segwitBackup) {
+                // An address that is not entered yet counts as the longest kind.
+                let destAddr = document.getElementById('destAddress').value.trim();
+                try { BitcoinCrypto._addressToScriptpubkey(destAddr); } catch { destAddr = null; }
+                return BitcoinCrypto.segwitBackupSweepVsize(true, n, [destAddr]);
+            }
             // Script-path: larger witness (script + control block)
             return 11 + n * 107 + 43;
         }
 
         function updateFeeEstimate() {
-            const feeRate = parseInt(document.getElementById('feeRate').value) || 1;
+            const feeRate = getFeeRate();
             const vsize = estimateVsize();
             const feeSat = vsize * feeRate;
             const receiveSat = state.totalSat - feeSat;
@@ -946,7 +1014,7 @@
 
         async function recover() {
             const destAddr = document.getElementById('destAddress').value.trim();
-            const feeRate = parseInt(document.getElementById('feeRate').value) || 10;
+            const feeRate = getFeeRate();
 
             if (!destAddr) { alert('Please enter a destination address.'); return; }
 
@@ -958,6 +1026,12 @@
                     const networkNames = { bc: 'mainnet', tb: 'testnet4', bcrt: 'regtest' };
                     alert(`Address prefix "${hrp}" does not match the selected network (${state.network}). ` +
                           `Expected a "${expectedHrp}1..." address.`);
+                    return;
+                }
+                if (state.segwitBackup &&
+                    BitcoinCrypto.bytesToHex(BitcoinCrypto._addressToScriptpubkey(destAddr)) ===
+                    BitcoinCrypto.bytesToHex(state.inputScriptpubkey)) {
+                    alert('This is the address of the bill itself. Enter an address of your own wallet.');
                     return;
                 }
             } catch (e) {
@@ -979,17 +1053,24 @@
                     return;
                 }
 
-                // Client-side script-path transaction construction and signing
-                const rawHex = BitcoinCrypto.buildSignedTaprootScriptpathSweepTx(
-                    state.backupPrivkeyBytes,
-                    state.backupPubkeyX,
-                    state.internalPubkeyX,
-                    state.outputParity,
-                    state.utxos,
-                    state.inputScriptpubkey,
-                    destAddr,
-                    amountSat
-                );
+                // Client-side transaction construction and signing
+                let rawHex;
+                if (state.segwitBackup) {
+                    const { backupPrivkey, billPubkey, backupPubkey } = state.segwitBackup;
+                    rawHex = BitcoinCrypto.buildSignedSegwitBackupSweepTx(
+                        backupPrivkey, billPubkey, backupPubkey, state.utxos, destAddr, amountSat);
+                } else {
+                    rawHex = BitcoinCrypto.buildSignedTaprootScriptpathSweepTx(
+                        state.backupPrivkeyBytes,
+                        state.backupPubkeyX,
+                        state.internalPubkeyX,
+                        state.outputParity,
+                        state.utxos,
+                        state.inputScriptpubkey,
+                        destAddr,
+                        amountSat
+                    );
+                }
 
                 // Broadcast
                 const result = await broadcastTx(rawHex, state.network);

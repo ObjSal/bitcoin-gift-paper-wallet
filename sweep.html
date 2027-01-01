@@ -118,6 +118,8 @@
             box-shadow: 0 0 0 2px rgba(247, 147, 26, 0.15);
         }
 
+        .radio-group input:focus-visible { outline: 2px solid var(--btc-orange); outline-offset: 2px; }
+
         .form-group select {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         }
@@ -346,7 +348,8 @@
         @media (max-width: 600px) {
             .container { padding: 1rem; }
             header h1 { font-size: 1.5rem; }
-            .radio-group { flex-direction: column; gap: 0.5rem; }
+            .radio-group { flex-direction: column; gap: 0; }
+            .radio-group label { min-height: 44px; margin-bottom: 0; }
         }
     </style>
 </head>
@@ -377,6 +380,8 @@
         <div class="card" id="cardStep1">
             <h2>Step 1: Enter Private Key from Bill</h2>
 
+            <div id="linkProblem" class="info-box error hidden" role="alert"></div>
+
             <div class="form-group">
                 <label>Private Key (WIF)</label>
                 <input type="text" id="wifInput"
@@ -385,8 +390,8 @@
             </div>
 
             <div class="form-group">
-                <label>Address Type</label>
-                <div class="radio-group">
+                <label id="addrTypeLabel">Address Type</label>
+                <div class="radio-group" role="radiogroup" aria-labelledby="addrTypeLabel">
                     <label>
                         <input type="radio" name="addrType" value="segwit" checked>
                         SegWit
@@ -399,10 +404,16 @@
                         <input type="radio" name="addrType" value="taproot_tweaked">
                         Taproot (tweaked)
                     </label>
+                    <label>
+                        <input type="radio" name="addrType" value="segwit_backup">
+                        SegWit (backup key)
+                    </label>
                 </div>
                 <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.4rem;">
                     If your bill says "(tweaked)" next to the private key, select "Taproot (tweaked)".
                     Otherwise, select the address type that matches your bill.
+                    <span style="display: block; margin-top: 0.4rem;">"SegWit (backup key)" is experimental.
+                    Select it only if your bill or the giver says so.</span>
                 </div>
             </div>
 
@@ -441,8 +452,6 @@
                 </div>
             </div>
 
-            <div id="errorBox" class="info-box error hidden"></div>
-
             <div class="action-bar">
                 <button class="btn btn-primary" id="btnCheckBalance" onclick="checkBalance()">
                     Check Balance
@@ -451,11 +460,37 @@
                     Start Over
                 </button>
             </div>
+
+            <div id="errorBox" class="info-box error hidden" style="margin-top: 1rem; margin-bottom: 0;"></div>
+
+            <!-- Below the buttons: it appears after a press and must not move them -->
+            <div id="otherAddressOffer" class="hidden" style="margin-top: 1.5rem; padding-top: 1.2rem; border-top: 1px solid var(--card-border); text-align: center;">
+                <p style="font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.5rem;">
+                    <strong>Is your bill marked "SegWit (backup key)"?</strong>
+                    Then its coins are at a second address. If it is not, you do not need this.
+                </p>
+                <p style="font-size: 0.85rem; line-height: 1.5; color: var(--text-secondary); margin-bottom: 0.9rem;">
+                    If you look there, the address service learns that both addresses belong together.
+                    Your key is not sent.
+                </p>
+                <button class="btn btn-secondary" id="btnOtherAddress" onclick="checkOtherAddress()">
+                    Check Second Address
+                </button>
+            </div>
         </div>
 
         <!-- Step 3: Send to destination -->
         <div class="card hidden" id="cardStep3">
             <h2>Step 3: Sweep to Destination</h2>
+
+            <div id="foundNote" class="hidden">
+                <div class="info-box address">
+                    <div class="info-label">Coins found at the second address</div>
+                    <div class="info-value" id="foundAddress"></div>
+                    <div style="margin-top: 0.4rem;">Check that it matches the address on your bill.
+                        If it does not, press "Start Over".</div>
+                </div>
+            </div>
 
             <div class="form-group">
                 <label>Destination Address</label>
@@ -769,10 +804,21 @@
             }
         }
 
+        // The key that came from a link. The link tells the kind of bill (without a type it is an older
+        // kind), so the other address is offered for typed keys only.
+        let linkedWif = null;
+        let linkedType = null;
+
         // Auto-populate form from URL (QR code on bill).
         // Prefer the fragment (#wif=...) used by newly printed bills — fragments
         // are never sent to servers/CDN logs. Fall back to ?wif= for already-
         // printed bills. Always strip the key from the address bar immediately.
+        const ADDRESS_TYPES = ['segwit', 'taproot', 'taproot_tweaked', 'segwit_backup'];
+
+        function chooseType(type) {
+            document.querySelector('input[name="addrType"][value="' + type + '"]').checked = true;
+        }
+
         function populateFromUrl(discardCurrentBill) {
             const hash = window.location.hash.startsWith('#')
                 ? window.location.hash.slice(1) : window.location.hash;
@@ -782,6 +828,8 @@
             const wif = fragmentParams.get('wif') || queryParams.get('wif');
             const network = fragmentParams.get('network') || queryParams.get('network');
             const type = fragmentParams.get('type') || queryParams.get('type');
+            // Links of some old bills have no type: the choice on the page stays.
+            const refused = !!type && !ADDRESS_TYPES.includes(type);
 
             if (network === 'mainnet' || network === 'testnet4' || network === 'regtest') {
                 const select = document.getElementById('networkSelect');
@@ -790,14 +838,22 @@
                 updateTipAddress();
             }
             // After the network is set, because reset() refetches its fee rates.
-            if (discardCurrentBill && wif) reset();
-            if (wif) {
+            if (discardCurrentBill && (wif || refused)) reset();
+            if (wif && !refused) {
                 document.getElementById('wifInput').value = wif;
+                linkedWif = wif;
+                linkedType = type;
+                // A link without a type is older than this kind of bill.
+                const chosen = document.querySelector('input[name="addrType"]:checked').value;
+                if (!type && chosen === 'segwit_backup') chooseType('segwit');
             }
-            if (type === 'segwit' || type === 'taproot' || type === 'taproot_tweaked') {
-                const radio = document.querySelector(
-                    'input[name="addrType"][value="' + type + '"]');
-                if (radio) radio.checked = true;
+            if (type && !refused) chooseType(type);
+            // Says nothing of what is in the link: it can hold a key.
+            if (refused) {
+                const box = document.getElementById('linkProblem');
+                box.textContent = 'This page does not know the kind of bill in this link. Reload the page, ' +
+                    'then scan the bill again.';
+                box.classList.remove('hidden');
             }
 
             if (wif || queryParams.has('wif') || fragmentParams.has('wif')) {
@@ -876,6 +932,7 @@
 
         function hideError() {
             document.getElementById('errorBox').classList.add('hidden');
+            document.getElementById('otherAddressOffer').classList.add('hidden');
         }
 
         function reset() {
@@ -905,6 +962,15 @@
             setStep(1);
             showCard('cardStep1');
             hideError();
+            document.getElementById('linkProblem').classList.add('hidden');
+        }
+
+        // For a SegWit bill with a backup key: the address and what else signing needs, for the state.
+        function deriveSegwitBackup(wif, network) {
+            const privkey = BitcoinCrypto.segwitBackupKeyFromWif(wif, network);
+            const { address, billPubkey, backupPubkey, scriptpubkey } =
+                BitcoinCrypto.deriveSegwitBackupFromBillKey(privkey, network);
+            return { address, billPubkey, backupPubkey, inputScriptpubkey: scriptpubkey };
         }
 
         async function deriveAddress() {
@@ -927,6 +993,10 @@
                 if (addrType === 'segwit') {
                     const result = BitcoinCrypto.deriveSegwitAddressFromPrivkey(privkey, network);
                     address = result.address;
+                } else if (addrType === 'segwit_backup') {
+                    const result = deriveSegwitBackup(wif, network);
+                    address = result.address;
+                    Object.assign(state, result);
                 } else {
                     // Both taproot_tweaked and taproot (standard) use the same derivation
                     // For tweaked: the WIF IS the tweaked key, derive output key from it
@@ -953,6 +1023,7 @@
 
                 document.getElementById('derivedAddress').textContent = address;
                 document.getElementById('balanceInfo').classList.add('hidden');
+                document.getElementById('linkProblem').classList.add('hidden');
                 hideError();
 
                 setStep(2);
@@ -966,61 +1037,138 @@
             }
         }
 
-        async function checkBalance() {
+        // Ask for the coins at an address and hand them to act(). Errors are shown, and an answer
+        // that comes after Start Over, another link or a change of the address is dropped.
+        // act() alone changes the state.
+        let latestAsk = 0;
+        async function askForCoins(address, act, afterError = () => {}) {
             const btn = document.getElementById('btnCheckBalance');
             btn.disabled = true;
             btn.innerHTML = '<div class="spinner"></div>';
             hideError();
 
+            const ask = ++latestAsk;
+            const asked = state;
+            const from = state.address;
+            const overtaken = () => state !== asked || state.address !== from;
             try {
-                const data = await fetchUtxos(state.address, state.network);
-
+                const data = await fetchUtxos(address, state.network);
+                if (overtaken()) return;
                 if (data.error) {
                     showError(data.error);
+                    afterError();
                     return;
                 }
-
-                state.utxos = data.utxos;
-                state.totalSat = data.total_sat;
-                state.nInputs = data.count;
-
-                if (data.count === 0) {
-                    showError('No UTXOs found at this address. The balance is 0.');
-                    document.getElementById('balanceInfo').classList.add('hidden');
-                    return;
-                }
-
-                const btc = (data.total_sat / 1e8).toFixed(8);
-                document.getElementById('balanceDisplay').textContent =
-                    `${data.total_sat.toLocaleString()} sats (${btc} BTC) \u2014 ${data.count} UTXO(s)`;
-                document.getElementById('balanceInfo').classList.remove('hidden');
-
-                // Move to step 3
-                setStep(3);
-                showCard('cardStep3');
-                updateFeeEstimate();
-
+                act(data);
             } catch (err) {
+                if (overtaken()) return;
                 showError('Request failed: ' + err.message);
+                afterError();
             } finally {
-                btn.disabled = false;
-                btn.innerHTML = 'Check Balance';
+                if (ask === latestAsk) { // otherwise a newer request still uses the button
+                    btn.disabled = false;
+                    btn.innerHTML = 'Check Balance';
+                }
             }
+        }
+
+        function offerOtherAddress() {
+            document.getElementById('otherAddressOffer').classList.remove('hidden');
+        }
+
+        // Step 3 with the coins at state.address
+        function showCoins(data, atSecondAddress) {
+            state.utxos = data.utxos;
+            state.totalSat = data.total_sat;
+            state.nInputs = data.count;
+
+            const btc = (data.total_sat / 1e8).toFixed(8);
+            document.getElementById('balanceDisplay').textContent =
+                `${data.total_sat.toLocaleString()} sats (${btc} BTC) \u2014 ${data.count} UTXO(s)`;
+            document.getElementById('balanceInfo').classList.remove('hidden');
+
+            // The second address was not shown for checking before this step
+            document.getElementById('foundAddress').textContent = state.address;
+            document.getElementById('foundNote').classList.toggle('hidden', !atSecondAddress);
+
+            setStep(3);
+            showCard('cardStep3');
+            updateFeeEstimate();
+        }
+
+        async function checkBalance() {
+            await askForCoins(state.address, data => {
+                if (data.count > 0) {
+                    showCoins(data, false);
+                    return;
+                }
+                const fromLink = state.wif === linkedWif;
+                const chosenByHand = !(fromLink && linkedType === state.addressType);
+                showError('No coins found at this address.' +
+                    (state.addressType === 'segwit_backup' && chosenByHand
+                        ? ' If your bill has no backup key, press "Start Over" and choose "SegWit" instead.'
+                        : ''));
+                document.getElementById('balanceInfo').classList.add('hidden');
+                if (state.addressType === 'segwit' && !fromLink) offerOtherAddress();
+            });
+        }
+
+        // Only when the user presses: the address service sees both addresses from this computer.
+        // The page stays at the first address unless there are coins at the second.
+        async function checkOtherAddress() {
+            let second;
+            try {
+                second = deriveSegwitBackup(state.wif, state.network);
+            } catch (err) {
+                hideError();
+                showError(err.code === 'uncompressed'
+                    ? 'This key cannot belong to a bill with a backup key, so there is no second address.'
+                    : err.message + ' Press "Start Over" to go back.');
+                return;
+            }
+            await askForCoins(second.address, data => {
+                if (data.count === 0) {
+                    showError('No coins at this address, and none at the second address of this key. ' +
+                        'Check that the network is right. If the coins were only just sent, wait a minute, ' +
+                        'then check again.');
+                    offerOtherAddress();
+                    return;
+                }
+                Object.assign(state, second, { addressType: 'segwit_backup' });
+                document.getElementById('derivedAddress').textContent = state.address;
+                showCoins(data, true);
+            }, offerOtherAddress);
+        }
+
+        // The rate for the fee, both shown and paid
+        function getFeeRate() {
+            const rate = parseInt(document.getElementById('feeRate').value);
+            return rate > 0 ? rate : 10;
         }
 
         function estimateVsize() {
             const n = state.nInputs;
-            const tipExtra = getTipSats() > 0 ? 31 : 0; // P2WPKH tip output
-            if (state.addressType === 'segwit') {
-                return 11 + n * 69 + 31 + tipExtra;
-            } else {
-                return 11 + n * 58 + 43 + tipExtra;
+            const destAddr = document.getElementById('destAddress').value.trim();
+            const addresses = [destAddr];
+            if (getTipSats() > 0) addresses.push(document.getElementById('tipAddress').value.trim());
+
+            // An address that is not entered yet counts as the longest kind.
+            const known = addresses.map(a => {
+                try { BitcoinCrypto._addressToScriptpubkey(a); return a; } catch { return null; }
+            });
+            if (state.addressType === 'segwit_backup') {
+                return BitcoinCrypto.segwitBackupSweepVsize(false, n, known);
             }
+            const outputs = known.reduce((sum, a) =>
+                sum + 9 + (a === null ? 34 : BitcoinCrypto._addressToScriptpubkey(a).length), 0);
+            return 11 + n * (state.addressType === 'segwit' ? 69 : 58) + outputs;
         }
+
+        document.getElementById('destAddress').addEventListener('input', () => updateFeeEstimate());
 
         function updateFeeEstimate() {
             recalcTipIfPreset();
-            const feeRate = parseInt(document.getElementById('feeRate').value) || 1;
+            const feeRate = getFeeRate();
             const tipSat = getTipSats();
             const vsize = estimateVsize();
             const feeSat = vsize * feeRate;
@@ -1046,7 +1194,7 @@
 
         async function sweep() {
             const destAddr = document.getElementById('destAddress').value.trim();
-            const feeRate = parseInt(document.getElementById('feeRate').value) || 10;
+            const feeRate = getFeeRate();
 
             if (!destAddr) { alert('Please enter a destination address.'); return; }
 
@@ -1058,6 +1206,12 @@
                     const networkNames = { bc: 'mainnet', tb: 'testnet4', bcrt: 'regtest' };
                     alert(`Address prefix "${hrp}" does not match the selected network (${state.network}). ` +
                           `Expected a "${expectedHrp}1..." address.`);
+                    return;
+                }
+                if (state.addressType === 'segwit_backup' &&
+                    BitcoinCrypto.bytesToHex(BitcoinCrypto._addressToScriptpubkey(destAddr)) ===
+                    BitcoinCrypto.bytesToHex(state.inputScriptpubkey)) {
+                    alert('This is the address of the bill itself. Enter an address of your own wallet.');
                     return;
                 }
             } catch (e) {
@@ -1089,6 +1243,11 @@
                 if (state.addressType === 'segwit') {
                     rawHex = BitcoinCrypto.buildSignedSegwitSweepTx(
                         state.privkeyBytes, state.utxos, destAddr, amountSat, extraOutputs
+                    );
+                } else if (state.addressType === 'segwit_backup') {
+                    rawHex = BitcoinCrypto.buildSignedSegwitBackupSweepTx(
+                        state.privkeyBytes, state.billPubkey, state.backupPubkey,
+                        state.utxos, destAddr, amountSat, extraOutputs
                     );
                 } else {
                     // Both taproot_tweaked and taproot (standard)

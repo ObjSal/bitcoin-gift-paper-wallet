@@ -37,7 +37,7 @@ import bitcoin_crypto as py
 VECTORS = json.loads((ROOT / "tests" / "fixtures" / "segwit_backup_vectors.json").read_text())
 
 # Guards against tests silently not running. Update when adding or removing one.
-EXPECTED_TESTS = 14
+EXPECTED_TESTS = 16
 
 COIN = 100_000_000
 FEE_RATE = 7
@@ -474,6 +474,46 @@ def test_refused_spends(node):
         assert not result["allowed"], "a changed witness was accepted"
         assert reason in result["reject-reason"], f"refused for another reason: {result['reject-reason']}"
     assert node.coins(bill["address"]) == bill["coins"], "the coins have moved"
+
+
+def test_bad_coins_and_amounts_refused(node):
+    """Refused before anything is signed."""
+    v = VECTORS[0]
+    pubkeys = [bytes.fromhex(v["bill_public_key"]), bytes.fromhex(v["backup_public_key"])]
+    destination = node.new_address()
+    coin = {"txid": "11" * 32, "vout": 0, "value_sat": 1000}
+
+    def attempt(coins, value, extra=None):
+        errors = {js_error("buildSignedSegwitBackupSweepTx", bytes.fromhex(v[key]), *pubkeys, coins,
+                           destination, value, extra, noSigning=True)
+                  for key in ("bill_private_key", "backup_private_key")}
+        assert len(errors) == 1, "the two keys are refused for different reasons"
+        return errors.pop()
+
+    def tip(value):
+        return [{"address": destination, "value": value}]
+
+    assert attempt([coin], 1000) == attempt([coin, coin], 1999, tip(1)) == "SIGNED", "setup: a good one is refused"
+    assert attempt([], 1000) == "There are no coins to spend"
+    bad_coins = [{**coin, "txid": t} for t in ("11" * 31, "11" * 33, "1" * 63, "zz" * 32, "", None, 11)]
+    bad_coins += [{**coin, "vout": n} for n in (-1, 2**32, 0.5, "0", None)]
+    bad_coins += [{**coin, "value_sat": n} for n in (0, -1, 0.5, "1000", None, 2**53)]
+    for bad in bad_coins:
+        for coins in ([bad], [coin, bad]):
+            assert attempt(coins, 500) == "The list of coins is not valid", f"not refused: {bad}"
+    for value in (0, -1, 0.5, "500", None):
+        assert attempt([coin], value) == "An amount to send is not valid", f"not refused: {value}"
+        assert attempt([coin], 500, tip(value)) == "An amount to send is not valid", f"not refused: tip {value}"
+    for value, extra in ((1001, None), (999, tip(2))):
+        assert attempt([coin], value, extra) == "The amounts to send are higher than the coins"
+
+
+def test_p2wsh_destination_matches_bitcoin_core(node):
+    for v in VECTORS:
+        address = v["address"]["regtest"]
+        expected = bytes.fromhex(node.rpc("validateaddress", address)["scriptPubKey"])
+        assert js("_addressToScriptpubkey", address) == expected, "another scriptPubKey"
+        assert js("verifyAddress", address)["type"] == "p2wsh", "another type"
 
 
 TESTS = [value for name, value in list(globals().items()) if name.startswith("test_")]
