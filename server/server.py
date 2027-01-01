@@ -9,6 +9,7 @@ import io
 import os
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import struct
@@ -1047,6 +1048,11 @@ def run_server(port=8080, regtest=False, bind="127.0.0.1"):
         print("  transmitted over the network if clients use /api/sweep.")
     print("\nPress Ctrl+C to stop")
 
+    def stop(_signal, _frame):
+        raise KeyboardInterrupt
+
+    # A plain kill must stop our bitcoind too, or it keeps running and holds its port.
+    signal.signal(signal.SIGTERM, stop)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
