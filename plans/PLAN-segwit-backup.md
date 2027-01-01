@@ -69,6 +69,7 @@ Taproot bills stay as they are, with and without a backup key.
 **Done when** `python3 tests/run_all.py` and "All checks passed" are green, sweep links and the bill picture are unchanged, and the
 live page has been looked at.
 
-## For the owner to decide
+## Decided
 
-A, as recommended, or B?
+2027-01-01, the owner: build A. B as an experiment as well, because it shows which key spent the coins: see
+[PLAN-segwit-backup-key.md](PLAN-segwit-backup-key.md), which also solves the problem of typing the key.
