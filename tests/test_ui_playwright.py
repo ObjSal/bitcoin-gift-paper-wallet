@@ -572,6 +572,30 @@ def spend_backup_key_bill(page, base_url, how, count):
           f"spent by the {'backup' if how == 'file' else 'bill'} key")
 
 
+def spend_after_both_were_empty(page, base_url):
+    """The second address was looked at too, then coins arrive at the first: an ordinary SegWit spend."""
+    bill = generate_segwit_address("regtest")
+    destination, _out = new_destination()
+    page.goto(f"{base_url}/sweep.html")
+    page.wait_for_load_state("networkidle")
+    page.fill("#wifInput", bill["private_key_wif"])
+    page.select_option("#networkSelect", "regtest")
+    page.click("#btnDerive")
+    page.click("#btnCheckBalance")
+    page.click("#btnOtherAddress")
+    page.wait_for_selector("#errorBox:has-text('none at the second address')", timeout=STEP_TIMEOUT)
+    api(base_url, "/api/faucet", {"address": bill["address"], "amount": COIN / 1e8})
+    page.click("#btnCheckBalance")
+    page.wait_for_selector("#cardStep3:not(.hidden)", timeout=STEP_TIMEOUT)
+    page.fill("#destAddress", destination)
+    page.click("#btnSweep")
+    page.wait_for_selector("#cardResult:not(.hidden)", timeout=ACTION_TIMEOUT)
+    result = extract_result_data(page)
+    assert coins_at(base_url, destination) == [(result["txid"], result["amount_sat"])], "another amount"
+    assert coins_at(base_url, bill["address"]) == [], "coins are left"
+    print(f"  first address after both were empty: {result['amount_sat']:,} sats")
+
+
 # ============================================================
 # Main test
 # ============================================================
@@ -769,6 +793,7 @@ def main():
         for how in ("link", "typed", "file"):
             for count in (1, 3):
                 spend_backup_key_bill(page, base_url, how, count)
+        spend_after_both_were_empty(page, base_url)
 
         # Check for unexpected dialogs
         assert not dialogs, f"Unexpected dialogs: {dialogs}"
