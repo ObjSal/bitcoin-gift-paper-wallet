@@ -399,9 +399,12 @@
             and internal public key (both shown in the generator, NOT printed on the bill)
             to recover funds via script-path spending. Only use this if the recipient has
             lost their bill or you need to reclaim the funds.
-            <span style="display: block; margin-top: 0.6rem;">For a SegWit bill (address starts with bc1q) whose backup file is named "bill_private_key_...", open the file, copy the key, and paste it on the
-            <a href="sweep.html" style="color: var(--btc-orange);">sweep page</a>.</span>
-            <span style="display: block; margin-top: 0.6rem;">If the name starts with "segwit_backup_key_", import the file here. There is nothing to type.</span>
+            <span style="display: block; margin-top: 0.6rem;">What to do with your backup file, by its name:</span>
+            <ul style="margin: 0.3rem 0 0; padding-left: 1.2rem;">
+                <li>"backup_recovery_&hellip;" or "segwit_backup_key_&hellip;": import it below.</li>
+                <li style="margin-top: 0.3rem;">"bill_private_key_&hellip;": open it, copy the key, and paste it on the
+                <a href="sweep.html" style="color: var(--btc-orange);">sweep page</a>.</li>
+            </ul>
         </div>
 
         <!-- Step 1: Enter backup key + internal pubkey -->
@@ -473,8 +476,6 @@
                 </div>
             </div>
 
-            <div id="errorBox" class="info-box error hidden"></div>
-
             <div class="action-bar">
                 <button class="btn btn-primary" id="btnCheckBalance" onclick="checkBalance()">
                     Check Balance
@@ -483,6 +484,8 @@
                     Start Over
                 </button>
             </div>
+
+            <div id="errorBox" class="info-box error hidden" style="margin-top: 1rem; margin-bottom: 0;"></div>
         </div>
 
         <!-- Step 3: Recover to destination -->
@@ -942,7 +945,7 @@
                 state.nInputs = data.count;
 
                 if (data.count === 0) {
-                    showError('No UTXOs found at this address. The balance is 0.');
+                    showError('No coins found at this address.');
                     document.getElementById('balanceInfo').classList.add('hidden');
                     return;
                 }

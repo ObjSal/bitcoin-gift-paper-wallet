@@ -118,6 +118,8 @@
             box-shadow: 0 0 0 2px rgba(247, 147, 26, 0.15);
         }
 
+        .radio-group input:focus-visible { outline: 2px solid var(--btc-orange); outline-offset: 2px; }
+
         .form-group select {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         }
@@ -450,8 +452,6 @@
                 </div>
             </div>
 
-            <div id="errorBox" class="info-box error hidden"></div>
-
             <div class="action-bar">
                 <button class="btn btn-primary" id="btnCheckBalance" onclick="checkBalance()">
                     Check Balance
@@ -461,11 +461,13 @@
                 </button>
             </div>
 
+            <div id="errorBox" class="info-box error hidden" style="margin-top: 1rem; margin-bottom: 0;"></div>
+
             <!-- Below the buttons: it appears after a press and must not move them -->
             <div id="otherAddressOffer" class="hidden" style="margin-top: 1.5rem; padding-top: 1.2rem; border-top: 1px solid var(--card-border); text-align: center;">
                 <p style="font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.5rem;">
                     <strong>Is your bill marked "SegWit (backup key)"?</strong>
-                    Then its coins are at a second address.
+                    Then its coins are at a second address. If it is not, you do not need this.
                 </p>
                 <p style="font-size: 0.85rem; line-height: 1.5; color: var(--text-secondary); margin-bottom: 0.9rem;">
                     If you look there, the address service learns that both addresses belong together.
@@ -485,7 +487,8 @@
                 <div class="info-box address">
                     <div class="info-label">Coins found at the second address</div>
                     <div class="info-value" id="foundAddress"></div>
-                    <div style="margin-top: 0.4rem;">Check that it matches the address on your bill.</div>
+                    <div style="margin-top: 0.4rem;">Check that it matches the address on your bill.
+                        If it does not, press "Start Over".</div>
                 </div>
             </div>
 
@@ -1094,7 +1097,7 @@
                 }
                 const fromLink = state.wif === linkedWif;
                 const chosenByHand = !(fromLink && linkedType === state.addressType);
-                showError('No UTXOs found at this address. The balance is 0.' +
+                showError('No coins found at this address.' +
                     (state.addressType === 'segwit_backup' && chosenByHand
                         ? ' If your bill has no backup key, press "Start Over" and choose "SegWit" instead.'
                         : ''));

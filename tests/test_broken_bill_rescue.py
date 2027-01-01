@@ -220,7 +220,7 @@ def untweaked_bill(page, base):
     assert other.startswith("bcrt1p") and other != address, "setup: the wrong key opens the bill"
     page.click("#btnCheckBalance")
     page.wait_for_selector("#errorBox:not(.hidden)")
-    assert "No UTXOs found" in page.text_content("#errorBox"), "setup: the other address is not empty"
+    assert "No coins found" in page.text_content("#errorBox"), "setup: the other address is not empty"
     return address, saved
 
 

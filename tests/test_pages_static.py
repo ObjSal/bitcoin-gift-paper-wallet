@@ -341,7 +341,7 @@ def test_empty_bill_reports_zero_balance(site):
         page.click("#btnDerive")
         page.click("#btnCheckBalance")
         page.wait_for_selector("#errorBox:not(.hidden)")
-        assert "No UTXOs found" in page.inner_text("#errorBox")
+        assert "No coins found" in page.inner_text("#errorBox")
     assert not site.broadcasts()
 
 
@@ -577,12 +577,11 @@ def test_recover_page_refuses_other_files(site):
 def test_recover_page_sends_segwit_bills_to_the_sweep_page(site):
     with site.page() as page:
         page.goto(f"{site.base}/recover.html")
-        line = page.locator(".info-box", has_text="For a SegWit bill")
+        line = page.locator(".info-box", has_text="backup file")
         assert line.count() == 1 and line.inner_text().strip().startswith("For the gift giver only.")
-        assert line.inner_text().strip().endswith(
-            'For a SegWit bill (address starts with bc1q) whose backup file is named '
-            '"bill_private_key_...", open the file, copy the key, and paste it on the sweep page.'
-            '\nIf the name starts with "segwit_backup_key_", import the file here. There is nothing to type.')
+        assert line.locator("li").all_inner_texts() == [
+            '"backup_recovery_\u2026" or "segwit_backup_key_\u2026": import it below.',
+            '"bill_private_key_\u2026": open it, copy the key, and paste it on the sweep page.']
         assert line.bounding_box()["y"] < page.locator("#cardStep1").bounding_box()["y"]
         line.locator("a").click()
         page.wait_for_url(f"{site.base}/sweep.html")
@@ -926,7 +925,7 @@ def test_second_address_without_coins_changes_nothing(site):
         look_at_both()
         site.funded.add(bill["address"])
         page.click("#btnCheckBalance")
-        error.get_by_text("No UTXOs found").wait_for()
+        error.get_by_text("No coins found").wait_for()
         assert last_asked() == first
         page.click("#btnOtherAddress")
         page.wait_for_selector("#cardStep3:not(.hidden)")
@@ -998,7 +997,7 @@ def test_hint_about_the_kind_only_after_a_choice_by_hand(site):
             page.click("#btnCheckBalance")
             page.wait_for_selector("#errorBox:not(.hidden)")
             said = page.inner_text("#errorBox")
-            assert "No UTXOs found" in said and (hint in said) == by_hand, f"link {link_kind}: {said}"
+            assert "No coins found" in said and (hint in said) == by_hand, f"link {link_kind}: {said}"
 
 
 def test_balance_of_an_abandoned_bill_is_dropped(site):
