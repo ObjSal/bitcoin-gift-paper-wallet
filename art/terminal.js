@@ -22,6 +22,6 @@ function template(fig='pixels.png'){
  for(const x of [44,1499])b+=px(['####','#...','#...','#...'],x-14,170,5,AU)+px(['####','...#','...#','...#'],x+294,170,5,AU)+px(['#...','#...','#...','####'],x-14,478,5,AU)+px(['...#','...#','...#','####'],x+294,478,5,AU);
  b+=T(40,538,'LOAD',46,'SilkB',G3)+T(44,574,'scan to add coins',29,'VT',LT)+T(44,606,'or check the balance',29,'VT',LT)+T(1495,538,'SPEND',46,'SilkB',AU,'letter-spacing="-4"')+T(1499,574,'scan to take the coins',29,'VT',LT);
  b+=T(44,694,'$ address',32,'VT',G3)+T(380,752,'$ private-key',32,'VT',AU)+bar(232,664,850,42,LT)+bar(963,722,836,42,'#ffe7a6');
- b+=T(946,752,'# keep it secret until you spend',30,'VT',AU,E)+T(1106,694,'# anyone may see this',30,'VT',G3);
+ b+=T(946,752,'# keep it secret until you spend',30,'VT',AU,E);
  return {defs,b}}
 module.exports={template};
