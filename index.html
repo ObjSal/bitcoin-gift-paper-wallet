@@ -544,8 +544,9 @@
                 </label>
             </div>
 
-            <button class="generate-btn" id="generateBtn" onclick="generateWallet(this)">
-                <span class="btn-text">Generate New Wallet</span>
+            <!-- The end of the script below enables it. Firefox would keep "disabled" after a reload without autocomplete="off". -->
+            <button class="generate-btn" id="generateBtn" onclick="generateWallet(this)" disabled autocomplete="off">
+                <span class="btn-text">Loading…</span>
                 <div class="spinner"></div>
             </button>
 
@@ -687,7 +688,7 @@
             }
         }
 
-        loadBillPicture();
+        if (window.BillGenerator) loadBillPicture();
 
         // Detect server
         (async function init() {
@@ -1103,6 +1104,12 @@
             if (fromQuestion) showKeyQuestion(true);
             else closeKeyQuestion();
         }
+
+        // Only now does a press work. Without one of the three files above no bill can be made.
+        const filesLoaded = Boolean(window.BitcoinCrypto && window.QRGenerator && window.BillGenerator);
+        document.querySelector('#generateBtn .btn-text').textContent =
+            filesLoaded ? 'Generate New Wallet' : 'Could not load. Reload the page.';
+        document.getElementById('generateBtn').disabled = !filesLoaded;
     </script>
 </body>
 </html>

@@ -268,6 +268,8 @@
 
         .info-value.problem { color: #e8a0a0; }
         #receiveAmount { word-break: normal; overflow-wrap: anywhere; }
+        /* A line breaks between these parts, and inside one only if it is wider than the line */
+        .amount-part { display: inline-block; max-width: 100%; }
 
         .info-box.warning {
             background: rgba(243, 156, 18, 0.08);
@@ -953,9 +955,8 @@
                     return;
                 }
 
-                const btc = (data.total_sat / 1e8).toFixed(8);
-                document.getElementById('balanceDisplay').textContent =
-                    `${data.total_sat.toLocaleString()} sats (${btc} BTC) \u2014 ${data.count} UTXO(s)`;
+                document.getElementById('balanceDisplay').replaceChildren(
+                    amountParts(data.total_sat, `\u2014 ${data.count} UTXO(s)`));
                 document.getElementById('balanceInfo').classList.remove('hidden');
 
                 setStep(3);
@@ -998,17 +999,26 @@
                 `The smallest amount that can be sent is ${limit.toLocaleString()}.`;
         }
 
-        // Screen readers announce every change of these texts, so an equal one is not written again.
-        function setText(id, text) {
-            const el = document.getElementById(id);
-            if (el.textContent !== text) el.textContent = text;
+        // "N sats (X BTC)", each half in a part of its own, so that a line breaks only between them
+        function amountParts(sats, ...more) {
+            const parts = document.createDocumentFragment();
+            for (const text of [`${sats.toLocaleString()} sats`, `(${(sats / 1e8).toFixed(8)} BTC)`, ...more]) {
+                const part = document.createElement('span');
+                part.className = 'amount-part';
+                part.textContent = text;
+                if (parts.hasChildNodes()) parts.append(' ');
+                parts.append(part);
+            }
+            return parts;
         }
 
         // Without a problem, the amount
         function showReceiveAmount(receiveSat, problem) {
-            document.getElementById('receiveAmount').classList.toggle('problem', problem !== null);
-            setText('receiveAmount',
-                problem ?? `${receiveSat.toLocaleString()} sats (${(receiveSat / 1e8).toFixed(8)} BTC)`);
+            const el = document.getElementById('receiveAmount');
+            el.classList.toggle('problem', problem !== null);
+            const shown = problem ?? amountParts(receiveSat);
+            // Screen readers announce every change of this text, so an equal one is not written again.
+            if (el.textContent !== (problem ?? shown.textContent)) el.replaceChildren(shown);
         }
 
         function updateFeeEstimate() {
@@ -1132,9 +1142,7 @@
                     appendResultRow('Transaction ID', txidSafe ? txid : String(txid || ''));
                 }
                 resultBox.appendChild(document.createElement('br'));
-                appendResultRow(
-                    'Amount Recovered',
-                    `${amountSat.toLocaleString()} sats (${(amountSat / 1e8).toFixed(8)} BTC)`);
+                appendResultRow('Amount Recovered', amountParts(amountSat));
                 resultBox.appendChild(document.createElement('br'));
                 appendResultRow('Fee', `${feeSat.toLocaleString()} sats (${vsize} vB)`);
                 resultBox.appendChild(document.createElement('br'));
