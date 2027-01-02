@@ -1411,6 +1411,8 @@ def test_no_backup_key_bill_for_mainnet(site):
         page.check(TICK)
         assert make(page) == BACKUP_KEY_BILL
         page.select_option("#networkSelect", "mainnet")
+        with page.expect_download():  # else the page asks before it replaces this bill
+            page.click(BACKUP_KEY)
         assert make(page, ".new-btn") == ordinary, "Generate Another"
 
         # Past the controls: refused before a key is made
@@ -1529,6 +1531,9 @@ def test_texts_on_every_kind_of_bill(site):
                               ("tweaked", lambda: page.check("#backupCheckbox"))):
             prepare()
             make(page)
+            if kind == "segwit_backup":
+                with page.expect_download():  # else the page asks before the next bill
+                    page.click(BACKUP_KEY)
             rows, drawn = details_of(page), page.evaluate("() => window.__texts")
             wif = next(v for k, v in rows.items() if k.endswith("ON BILL"))
             tweaked = kind == "tweaked"
@@ -1540,6 +1545,213 @@ def test_texts_on_every_kind_of_bill(site):
             address = drawn[-2]
             assert 348 <= address["left"] and address["right"] <= 1149, f"{kind}: the address is too wide"
             assert ("Arial Narrow" in address["font"]) == (kind != "segwit"), f"{kind}: lettering of the address"
+
+
+# ── The backup key that was not downloaded ──────────────────────────────────
+
+QUESTION = "#keyQuestion"
+ASKERS = ("#generateBtn", ".new-btn")  # both buttons that replace the bill
+GO_ON, CANCEL, DOWNLOAD = "#keyQuestionGoOn", "#keyQuestionCancel", "#keyQuestionDownload"
+TOO_SOON_MS = 600  # "Go On Without It" does nothing for half a second
+
+
+def unsaved_bill(page, site):
+    open_watched(page, site)
+    page.select_option("#networkSelect", "testnet4")
+    page.check(TICK)
+    assert make(page) == BACKUP_KEY_BILL
+
+
+def snapshot(page):
+    """Everything about the bill: keys made, the bill in memory, what is shown of it."""
+    return page.evaluate("""() => [window.__made.length, window.__bills.length, JSON.stringify(currentWallet),
+        document.getElementById('billImage').src, document.getElementById('walletDetails').innerHTML]""")
+
+
+def assert_unchanged(page, before):
+    page.wait_for_timeout(200)  # a bill is made at once when its picture is loaded
+    same = snapshot(page) == before
+    assert same, "a key was made or the bill changed"
+
+
+def focused(page, selector):
+    return page.evaluate("s => document.activeElement === document.querySelector(s)", selector)
+
+
+def assert_asked(page, button):
+    assert page.is_visible(QUESTION), "no question"
+    assert focused(page, DOWNLOAD), "the focus is not in the question"
+    assert page.evaluate("""([question, button]) => {
+        const q = document.querySelector(question), b = document.querySelector(button);
+        const box = q.getBoundingClientRect();
+        return (b.closest('.action-bar') || b).nextElementSibling === q
+            && box.top >= 0 && box.bottom <= innerHeight + 1;
+    }""", [QUESTION, button]), "the question is not at the button, or not in view"
+    for choice in (DOWNLOAD, GO_ON, CANCEL):
+        assert page.locator(choice).bounding_box()["height"] >= 44, f"{choice}: too low to press"
+
+
+def test_unsaved_backup_key_is_asked_about_first(site):
+    with site.page() as page:
+        page.set_viewport_size({"width": 360, "height": 700})
+        unsaved_bill(page, site)
+        assert not page.is_visible(QUESTION), "asked without a press"
+        before = snapshot(page)
+        for button in ASKERS:
+            for stay in (lambda: page.click(CANCEL), lambda: page.keyboard.press("Escape")):
+                page.click(button)
+                assert_asked(page, button)
+                assert_unchanged(page, before)
+                stay()
+                assert not page.is_visible(QUESTION), "the question stays open"
+                assert focused(page, button), "the focus did not go back"
+                assert_unchanged(page, before)
+            # A double press asks once and makes nothing; a press at once is no answer.
+            page.dblclick(button)
+            assert_asked(page, button)
+            page.evaluate("s => document.querySelector(s).click()", GO_ON)
+            assert page.is_visible(QUESTION), "answered by a press that came with the question"
+            assert_unchanged(page, before)
+            page.click(CANCEL)
+        asked = page.get_by_role("alertdialog", name="You have not downloaded the backup key of this bill.")
+        page.click(".new-btn")
+        assert asked.count() == 1, "not announced as a question"
+        described = page.get_attribute(QUESTION, "aria-describedby")
+        assert "only the bill itself can take the coins" in page.inner_text(f"#{described}")
+
+
+def test_going_on_without_the_backup_key_makes_one_bill(site):
+    """The choices on the page at that moment count, also when they were changed after the question."""
+    for button in ASKERS:
+        for change, expected in (
+                (lambda page: None, BACKUP_KEY_BILL),
+                (lambda page: page.click("#optTaproot"),
+                 (["generateTaprootAddress", "testnet4"], ["taproot", False, "testnet4"])),
+                (lambda page: page.select_option("#networkSelect", "mainnet"),
+                 (["generateSegwitAddress", "mainnet"], ["segwit", False, "mainnet"]))):
+            with site.page() as page:
+                unsaved_bill(page, site)
+                old = shown_address(page)
+                page.click(button)
+                change(page)
+                assert page.evaluate("() => window.__made.length") == 1, "a key before the answer"
+                page.wait_for_timeout(TOO_SOON_MS)
+                page.dblclick(GO_ON)
+                page.wait_for_function("() => window.__bills.length === 2")
+                page.wait_for_selector("#generateBtn:not([disabled])")
+                made, bills = page.evaluate("() => [window.__made, window.__bills]")
+                assert len(made) == len(bills) == 2, "a double press made two bills"
+                assert (made[-1], bills[-1]) == expected, "another bill than was asked for"
+                assert shown_address(page) != old and not page.is_visible(QUESTION)
+
+
+def test_after_the_download_nothing_is_asked(site):
+    for button in ASKERS:
+        for download in (DOWNLOAD, BACKUP_KEY):  # in the question, and under the bill
+            with site.page() as page, tempfile.TemporaryDirectory() as folder:
+                unsaved_bill(page, site)
+                before = shown_address(page)
+                page.click(button)
+                file = json.loads(save(page, download, folder).read_text())
+                assert file["address"] == before, "the file is for another bill"
+                assert not page.is_visible(QUESTION), "the question stays after the download"
+                assert shown_address(page) == before, "the download replaced the bill"
+                if download == DOWNLOAD:
+                    assert focused(page, button), "the focus did not go back"
+                assert make(page, button) == BACKUP_KEY_BILL
+                assert not page.is_visible(QUESTION)
+                # The next bill has another key, which was not downloaded.
+                page.click(button)
+                assert page.is_visible(QUESTION), "not asked for the next bill"
+
+
+def test_no_question_for_other_kinds(site):
+    with site.page() as page:
+        open_watched(page, site)
+        page.select_option("#networkSelect", "testnet4")
+        page.check(TICK)  # chosen, but no bill yet
+        page.uncheck(TICK)
+        for prepare in (lambda: None, lambda: page.click("#optTaproot"), lambda: page.check("#backupCheckbox")):
+            prepare()
+            for button in ("#generateBtn", ".new-btn", "#generateBtn"):
+                make(page, button)
+                assert not page.is_visible(QUESTION)
+        # The new choice alone asks nothing: the bill on the page counts.
+        page.click("#optSegwit")
+        page.check(TICK)
+        assert make(page, ".new-btn") == BACKUP_KEY_BILL and not page.is_visible(QUESTION)
+
+
+def test_leave_question_only_while_the_backup_key_is_unsaved(site):
+    def reload_asks(page):
+        """Try to reload and stay; True if the browser asked."""
+        asked = []
+        page.remove_listener("dialog", site._on_dialog)
+        page.once("dialog", lambda d: (asked.append(d.type), d.dismiss()))
+        page.evaluate("() => { window.__same = true; setTimeout(() => location.reload(), 0); }")
+        if not asked:
+            page.wait_for_timeout(700)
+        stayed = page.evaluate("() => window.__same === true")
+        assert asked in ([], ["beforeunload"]) and stayed == bool(asked), "another dialog"
+        page.on("dialog", site._on_dialog)
+        return bool(asked)
+
+    def warns(page):
+        return page.evaluate("""() => {
+            const e = new Event('beforeunload', { cancelable: true });
+            window.dispatchEvent(e);
+            return e.defaultPrevented; }""")
+
+    with site.page() as page:
+        open_watched(page, site)
+        page.select_option("#networkSelect", "testnet4")
+        assert not warns(page), "before a bill"
+        make(page)
+        assert not warns(page), "ordinary SegWit bill"
+        page.check(TICK)
+        make(page)
+        assert warns(page) and reload_asks(page), "no question before leaving"
+        page.click(".new-btn")
+        page.click(CANCEL)
+        assert warns(page), "gone after Cancel"
+        with page.expect_download():
+            page.click(BACKUP_KEY)
+        assert not warns(page) and not reload_asks(page), "asked after the download"
+    for prepare in (lambda page: page.uncheck(TICK), lambda page: page.click("#optTaproot")):
+        with site.page() as page:
+            unsaved_bill(page, site)
+            prepare(page)
+            assert warns(page), "the bill on the page is still unsaved"
+            page.click(".new-btn")
+            page.wait_for_timeout(TOO_SOON_MS)
+            page.click(GO_ON)
+            page.wait_for_function("() => window.__bills.length === 2")
+            assert not warns(page) and not reload_asks(page), "asked for another kind of bill"
+
+
+def test_backup_key_question_by_keyboard(site):
+    with site.page() as page:
+        unsaved_bill(page, site)
+        for button in ASKERS:
+            before = snapshot(page)
+            page.focus(button)
+            page.keyboard.press("Enter")
+            assert_asked(page, button)
+            page.keyboard.press("Tab")
+            assert focused(page, GO_ON)
+            assert page.evaluate("() => getComputedStyle(document.activeElement).outlineStyle") == "solid", \
+                "the focus cannot be seen"
+            page.keyboard.press("Tab")
+            assert focused(page, CANCEL)
+            page.keyboard.press("Enter")
+            assert not page.is_visible(QUESTION) and focused(page, button)
+            assert_unchanged(page, before)
+        page.keyboard.press("Enter")  # still on Generate Another
+        page.wait_for_timeout(TOO_SOON_MS)
+        page.keyboard.press("Tab")
+        page.keyboard.press("Enter")
+        page.wait_for_function("() => window.__bills.length === 2")
+        assert focused(page, ".new-btn"), "the focus did not go back"
 
 
 PICTURE = "**/assets/bill_template.png"
@@ -1749,6 +1961,12 @@ TESTS = [
     test_backup_key_bill_follows_the_choices_at_the_click,
     test_backup_key_bill_and_its_file,
     test_texts_on_every_kind_of_bill,
+    test_unsaved_backup_key_is_asked_about_first,
+    test_going_on_without_the_backup_key_makes_one_bill,
+    test_after_the_download_nothing_is_asked,
+    test_no_question_for_other_kinds,
+    test_leave_question_only_while_the_backup_key_is_unsaved,
+    test_backup_key_question_by_keyboard,
     test_early_click_waits_for_the_picture,
     test_double_click_makes_one_wallet,
     test_choices_changed_during_the_wait,

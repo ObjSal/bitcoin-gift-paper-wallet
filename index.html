@@ -331,7 +331,7 @@
             transform: translateY(-1px);
         }
 
-        .new-btn {
+        .new-btn, .plain-btn {
             display: inline-flex;
             align-items: center;
             gap: 0.5rem;
@@ -346,7 +346,7 @@
             transition: all 0.2s ease;
         }
 
-        .new-btn:hover {
+        .new-btn:hover, .plain-btn:hover {
             background: rgba(255,255,255,0.15);
         }
 
@@ -389,6 +389,34 @@
             line-height: 1.5;
             text-align: center;
             text-wrap: balance;
+        }
+
+        /* Asked before a bill is replaced whose backup key was not downloaded */
+        .key-question {
+            margin: 1rem 0;
+            padding: 1rem;
+            background: rgba(231, 76, 60, 0.08);
+            border: 1px solid var(--danger);
+            border-radius: 10px;
+            text-align: center;
+            line-height: 1.5;
+        }
+
+        .key-question[hidden] { display: none; }
+
+        .key-question p { margin-bottom: 0.75rem; text-wrap: balance; }
+
+        .key-question button {
+            min-height: 44px;
+            margin-right: 0;
+            padding-left: 1rem;
+            padding-right: 1rem;
+            justify-content: center;
+        }
+
+        .key-question button:focus-visible {
+            outline: 2px solid var(--btc-orange);
+            outline-offset: 2px;
         }
 
         .security-notice {
@@ -485,10 +513,27 @@
                 </label>
             </div>
 
-            <button class="generate-btn" id="generateBtn" onclick="generateWallet()">
+            <button class="generate-btn" id="generateBtn" onclick="generateWallet(this)">
                 <span class="btn-text">Generate New Wallet</span>
                 <div class="spinner"></div>
             </button>
+
+            <div class="key-question" id="keyQuestion" role="alertdialog" aria-labelledby="keyQuestionTitle"
+                 aria-describedby="keyQuestionText" hidden>
+                <p><strong id="keyQuestionTitle">You have not downloaded the backup key of this bill.</strong></p>
+                <p id="keyQuestionText">If you go on, it is gone for ever, and only the bill itself can take the coins.</p>
+                <div class="action-bar">
+                    <button class="download-btn" id="keyQuestionDownload" onclick="downloadSegwitBackup()" style="background: var(--btc-orange);">
+                        Download Backup Key
+                    </button>
+                    <button class="plain-btn" id="keyQuestionGoOn" onclick="goOnWithoutBackupKey()">
+                        Go On Without It
+                    </button>
+                    <button class="plain-btn" id="keyQuestionCancel" onclick="closeKeyQuestion()">
+                        Cancel
+                    </button>
+                </div>
+            </div>
         </div>
 
         <!-- Results Card -->
@@ -516,7 +561,7 @@
                     <button class="download-btn" id="downloadSegwitBackupBtn" onclick="downloadSegwitBackup()" aria-describedby="segwitBackupNote" style="background: var(--btc-orange); display: none;">
                         Download Backup Key
                     </button>
-                    <button class="new-btn" onclick="generateWallet()">
+                    <button class="new-btn" onclick="generateWallet(this)">
                         Generate Another
                     </button>
                 </div>
@@ -644,8 +689,60 @@
             }
         }
 
-        async function generateWallet() {
+        // The backup key of such a bill exists only in this page until it is downloaded.
+        function backupKeyNotDownloaded() {
+            return currentWallet?.wallet.type === BitcoinCrypto.SEGWIT_BACKUP_TYPE && !currentWallet.keyCopies;
+        }
+
+        // The browser asks before the page is closed or reloaded, only while that is so.
+        function warnBeforeLeaving(event) {
+            event.preventDefault();
+            event.returnValue = '';
+        }
+        function updateLeaveWarning() {
+            if (backupKeyNotDownloaded()) window.addEventListener('beforeunload', warnBeforeLeaving);
+            else window.removeEventListener('beforeunload', warnBeforeLeaving);
+        }
+
+        let keyQuestionOpener = null;
+        let keyQuestionAskedAt = 0;
+
+        function askAboutBackupKey(button) {
+            const question = document.getElementById('keyQuestion');
+            keyQuestionOpener = button;
+            keyQuestionAskedAt = performance.now();
+            (button.closest('.action-bar') || button).after(question);
+            question.hidden = false;
+            question.scrollIntoView({ block: 'nearest' });
+            document.getElementById('keyQuestionDownload').focus({ preventScroll: true });
+        }
+
+        function closeKeyQuestion() {
+            const question = document.getElementById('keyQuestion');
+            if (question.hidden) return;
+            const hadFocus = question.contains(document.activeElement);
+            question.hidden = true;
+            if (hadFocus) keyQuestionOpener.focus({ preventScroll: true });
+        }
+
+        function goOnWithoutBackupKey() {
+            // The question can scroll under the pointer: a double-click must not answer it.
+            if (performance.now() - keyQuestionAskedAt < 500) return;
+            closeKeyQuestion();
+            generateWallet(keyQuestionOpener, true);
+        }
+
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape') closeKeyQuestion();
+        });
+
+        async function generateWallet(button, withoutBackupKey = false) {
             if (generating) return;
+            // No key is made and nothing changes until the person decides.
+            if (!withoutBackupKey && backupKeyNotDownloaded()) {
+                askAboutBackupKey(button);
+                return;
+            }
             generating = true;
             const btn = document.getElementById('generateBtn');
             btn.classList.add('loading');
@@ -802,6 +899,7 @@
             }
 
             details.innerHTML = html;
+            updateLeaveWarning();
 
             // Show/hide backup recovery download button
             const backupBtn = document.getElementById('downloadBackupBtn');
@@ -911,6 +1009,10 @@
             link.click();
             document.body.removeChild(link);
             URL.revokeObjectURL(link.href);
+
+            // There is nothing left to ask.
+            closeKeyQuestion();
+            updateLeaveWarning();
         }
     </script>
 </body>
