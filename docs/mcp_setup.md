@@ -105,12 +105,12 @@ To disable regtest (use only mainnet/testnet4), set `REGTEST_SERVER_URL` to an e
 
 | Tool | Description |
 |------|-------------|
-| `generate_segwit_wallet` | Generate a SegWit (bc1q...) wallet + display bill inline |
+| `generate_segwit_wallet` | Generate a SegWit (bc1q...) wallet + display bill inline, with optional separate backup key (experimental) |
 | `generate_taproot_wallet` | Generate a Taproot (bc1p...) wallet, with optional backup key |
 | `check_balance` | Check the balance of an address via mempool.space (or regtest) |
 | `check_all_balances` | Check balances of all previously generated wallets |
 | `sweep_wallet` | Sweep all funds from a paper wallet to a destination address, with optional tip |
-| `recover_wallet` | Recover funds using the backup key (script-path spend), with optional tip |
+| `recover_wallet` | Recover funds using the backup key (Taproot, or SegWit with a backup key), with optional tip |
 | `open_wallet_app` | Open index / sweep / recover page in browser |
 | `list_generated_wallets` | List all previously generated bills with metadata |
 | `open_wallet_bill` | Reopen a specific bill by filename |

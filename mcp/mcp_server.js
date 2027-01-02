@@ -448,6 +448,159 @@ function hexToBytes(hex) {
     return bytes;
 }
 
+// ── Bills with a separate backup key ─────────────────────────────────────────
+
+// The .json of such a bill holds the site's name for the type, so that the recover page can import it.
+// Everywhere else it has the name on the bill. The viewer takes the color from the first word.
+function typeLabel(type) {
+    return type === BitcoinCrypto.SEGWIT_BACKUP_TYPE ? 'SegWit (backup key)' : type;
+}
+
+function makeSegwitBackupWallet(network) {
+    const wallet = BitcoinCrypto.generateSegwitBackupAddress(network);
+    const backupFile = BitcoinCrypto.buildSegwitBackupFile(
+        hexToBytes(wallet.backup_private_key_hex), hexToBytes(wallet.public_key_hex), network);
+    if (backupFile.address !== wallet.address) throw new Error('The backup key does not fit the bill.');
+    return {
+        ...backupFile,
+        private_key_wif: wallet.private_key_wif,
+        public_key_hex:  wallet.public_key_hex,
+        has_backup_key:  true,
+    };
+}
+
+// The address of such a bill with this key, or null if the key cannot belong to one:
+// it is uncompressed or for another network.
+function segwitBackupOfBillKey(wif, network) {
+    try {
+        return BitcoinCrypto.deriveSegwitBackupFromBillKey(
+            BitcoinCrypto.segwitBackupKeyFromWif(wif, network), network);
+    } catch (_) {
+        return null;
+    }
+}
+
+// What recover_wallet needs to know about a bill, from its backup key and one public key.
+function taprootRecovery(backupWif, internalPubHex, network) {
+    const backupPriv = BitcoinCrypto.wifToPrivateKey(backupWif).privateKey;
+    const { xOnly: backupPubX } = BitcoinCrypto.privateKeyToXonlyPubkey(backupPriv);
+    const internalPubX = hexToBytes(internalPubHex);
+
+    // Compute script tree hash and tweaked output key
+    const scriptTreeHash = BitcoinCrypto.computeScriptTreeHashForBackup(backupPubX);
+    const { outputKeyX, parity } = BitcoinCrypto.taprootTweakPubkey(internalPubX, scriptTreeHash);
+
+    const hrp = network === 'regtest' ? 'bcrt' : network === 'testnet4' ? 'tb' : 'bc';
+    const address = BitcoinCrypto.bech32Encode(hrp, 1, Array.from(outputKeyX), 'bech32m');
+    return {
+        address,
+        addressType: 'taproot_script_path',
+        vsizeFor: BitcoinCrypto.taprootRecoveryVsize,
+        sign: (utxos, ...payment) => BitcoinCrypto.buildSignedTaprootScriptpathSweepTx(
+            backupPriv, backupPubX, internalPubX, parity,
+            utxos, BitcoinCrypto._addressToScriptpubkey(address), ...payment),
+    };
+}
+
+function segwitBackupRecovery(backupWif, billPubHex, network) {
+    const backupPriv = BitcoinCrypto.segwitBackupKeyFromWif(backupWif, network);
+    const { address, billPubkey, backupPubkey } = BitcoinCrypto.deriveSegwitBackupFromBackupKey(
+        backupPriv, hexToBytes(billPubHex), network);
+    return {
+        address,
+        addressType: BitcoinCrypto.SEGWIT_BACKUP_TYPE,
+        vsizeFor: (...sizes) => BitcoinCrypto.segwitBackupSweepVsize(true, ...sizes),
+        sign: (...payment) => BitcoinCrypto.buildSignedSegwitBackupSweepTx(
+            backupPriv, billPubkey, backupPubkey, ...payment),
+    };
+}
+
+// ── Payment of a sweep or a recovery ─────────────────────────────────────────
+
+const jsonAnswer = data => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
+
+// Decides the amounts, signs, broadcasts and returns the tool's answer. Nodes refuse a transaction
+// with an output below dustLimit: such a tip is left out, and such a rest is an error before signing.
+//   args:     the tool's arguments (destination, fee_rate, tip_percent, tip_sats)
+//   vsizeFor: (number of coins, addresses paid) -> vB
+//   sign:     (utxos, destination, amount, extra outputs) -> transaction in hex
+async function payOut({ args, network, utxos, address, addressType, vsizeFor, sign }) {
+    const destination = args.destination;
+    const totalSat = utxos.reduce((sum, u) => sum + u.value_sat, 0);
+
+    let smallestSat;
+    try {
+        smallestSat = BitcoinCrypto.dustLimit(destination);
+    } catch (_) {
+        // Without its text: somebody could have swapped the destination and the key.
+        throw new Error('The destination is not a valid address of a supported kind (bc1q..., bc1p...).');
+    }
+
+    let feeRate = args.fee_rate;
+    if (!feeRate) {
+        const fees = await fetchFeeRates(network);
+        feeRate = fees.halfHourFee;
+    }
+
+    // tip_sats overrides tip_percent
+    const tipPercent  = args.tip_sats != null ? null : (args.tip_percent ?? 0.99);
+    const wantedTip   = Math.floor(args.tip_sats ?? totalSat * tipPercent / 100);
+    const tipAddr     = TIP_ADDRESSES[network] || TIP_ADDRESSES.mainnet;
+    const smallestTip = BitcoinCrypto.dustLimit(tipAddr);
+    const tipSat      = Number.isFinite(wantedTip) && wantedTip >= smallestTip ? wantedTip : 0;
+    const tipLeftOut  = tipSat === 0 && Number(args.tip_sats ?? tipPercent) !== 0;
+    const tipNote     = tipLeftOut
+        ? `The tip was left out: it must be at least ${smallestTip} sats, the smallest amount that the ` +
+            'network accepts. Its sats go to the destination.'
+        : undefined;
+
+    const feeFor  = paid => Math.ceil(vsizeFor(utxos.length, paid) * feeRate);
+    const feeSat  = feeFor(tipSat > 0 ? [destination, tipAddr] : [destination]);
+    const sendSat = totalSat - feeSat - tipSat;
+
+    if (!(sendSat >= smallestSat)) {
+        const lowerTipHelps = tipSat > 0 && totalSat - feeFor([destination]) >= smallestSat;
+        return jsonAnswer({
+            error: sendSat > 0 ? 'The amount left is too small to send' : 'Insufficient funds',
+            balance_sats: totalSat,
+            estimated_fee_sats: feeSat,
+            tip_sats: tipSat,
+            fee_rate: feeRate,
+            left_sats: sendSat,
+            smallest_sats: smallestSat,
+            lower_tip_helps: lowerTipHelps,
+            note: `Nothing was sent. ${sendSat} sats are left after the fee${tipSat > 0 ? ' and the tip' : ''}. ` +
+                `The smallest amount that can be sent to this address is ${smallestSat} sats. ` +
+                (lowerTipHelps ? 'Lower the tip.' : 'Lowering the tip does not help.'),
+            tip_note: tipNote,
+        });
+    }
+
+    const rawHex = sign(utxos, destination, sendSat,
+        tipSat > 0 ? [{ address: tipAddr, value: tipSat }] : undefined);
+    const txid = await broadcastTx(rawHex, network);
+
+    return jsonAnswer({
+        status: 'broadcast',
+        txid,
+        from_address: address,
+        address_type: addressType,
+        to_address: destination,
+        amount_sats: sendSat,
+        amount_btc: sendSat / 1e8,
+        fee_sats: feeSat,
+        fee_rate_sat_vb: feeRate,
+        tip_sats: tipSat,
+        tip_percent: tipPercent,
+        tip_address: tipSat > 0 ? tipAddr : undefined,
+        tip_note: tipNote,
+        explorer_url: network === 'regtest' ? `regtest:${txid}`
+            : network === 'testnet4'
+            ? `https://mempool.space/testnet4/tx/${txid}`
+            : `https://mempool.space/tx/${txid}`,
+    });
+}
+
 // ── MCP server ────────────────────────────────────────────────────────────────
 
 const server = new Server(
@@ -463,6 +616,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             name: 'generate_segwit_wallet',
             description:
                 'Generate a Bitcoin SegWit (P2WPKH, bc1q...) paper wallet. ' +
+                'Optionally with a separate backup key (experimental), to take the coins back later. ' +
                 'Renders a gift-ready bill image. ' +
                 'All keys are generated locally — nothing leaves this machine.',
             _meta: { ui: { resourceUri: BILL_VIEWER_URI }, 'ui/resourceUri': BILL_VIEWER_URI },
@@ -474,6 +628,15 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
                         enum: ['mainnet', 'testnet4', 'regtest'],
                         default: 'mainnet',
                         description: 'Bitcoin network. Use mainnet for real wallets.',
+                    },
+                    backup_key: {
+                        type: 'boolean',
+                        default: false,
+                        description:
+                            'Experimental. Make a bill with a separate backup key (P2WSH), which can take the coins back. ' +
+                            'Other wallet apps show a balance of 0 for the key of such a bill: the recipient needs ' +
+                            'the sweep page of this project or this tool. Tell the user this before using it. ' +
+                            'The saved .json holds both keys; the backup key must not be given along with the bill.',
                     },
                     open_preview: {
                         type: 'boolean',
@@ -560,7 +723,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             description:
                 'Sweep all funds from a paper wallet to a destination address. ' +
                 'Takes the private key (WIF) from the bill, fetches UTXOs, builds a signed transaction, ' +
-                'and broadcasts it. Supports SegWit and Taproot (both tweaked and untweaked) keys. ' +
+                'and broadcasts it. Supports SegWit, Taproot (both tweaked and untweaked) and SegWit bills with a backup key. ' +
+                'A tip too small for the network is left out. ' +
                 'IMPORTANT: Before sweeping, ask the user which tip they\'d like to include ' +
                 '(0.99% recommended, 0.5%, 0.1%, or no tip — or a specific amount in sats). ' +
                 'WARNING: This sends real Bitcoin — double-check the destination address.',
@@ -601,8 +765,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         {
             name: 'recover_wallet',
             description:
-                'Recover funds from a Taproot paper wallet using the backup key (script-path spend). ' +
-                'Requires the backup private key WIF and the internal public key (both from the backup JSON). ' +
+                'Recover funds from a paper wallet using its backup key: a Taproot bill (script-path spend) or ' +
+                'a SegWit bill with a backup key. Requires the backup private key WIF and exactly one public key, ' +
+                'both from the backup JSON: internal_pubkey_hex (Taproot) or bill_public_key_hex (SegWit). ' +
+                'A tip too small for the network is left out. ' +
                 'IMPORTANT: Before recovering, ask the user which tip they\'d like to include ' +
                 '(0.99% recommended, 0.5%, 0.1%, or no tip — or a specific amount in sats). ' +
                 'WARNING: This sends real Bitcoin — double-check the destination address.',
@@ -611,11 +777,19 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
                 properties: {
                     backup_wif: {
                         type: 'string',
-                        description: 'Backup private key in WIF format (from the backup JSON).',
+                        description:
+                            'Backup private key in WIF format, from the backup JSON: backup_private_key_wif ' +
+                            '(Taproot) or segwit_backup_private_key_wif (SegWit).',
                     },
                     internal_pubkey_hex: {
                         type: 'string',
-                        description: 'Internal public key as 64-char hex string (from the backup JSON).',
+                        description: 'Taproot bill only: internal public key as 64-char hex string (from the backup JSON).',
+                    },
+                    bill_public_key_hex: {
+                        type: 'string',
+                        description:
+                            'SegWit bill with a backup key only: public key of the bill as 66-char hex string ' +
+                            '(from the backup JSON).',
                     },
                     destination: {
                         type: 'string',
@@ -641,7 +815,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
                         description: 'Bitcoin network.',
                     },
                 },
-                required: ['backup_wif', 'internal_pubkey_hex', 'destination'],
+                required: ['backup_wif', 'destination'],
             },
         },
         {
@@ -704,17 +878,24 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     // ── generate_segwit_wallet ─────────────────────────────────────────────
     if (name === 'generate_segwit_wallet') {
         const network     = args.network      ?? 'mainnet';
+        const backupKey   = args.backup_key   ?? false;
         const openPreview = args.open_preview ?? false;
 
-        const wallet   = BitcoinCrypto.generateSegwitAddress(network);
-        const walletData = {
-            type:            'SegWit P2WPKH',
-            network,
-            address:         wallet.address,
-            private_key_wif: wallet.private_key_wif,
-            public_key_hex:  wallet.public_key_hex,
-        };
-        const { billPath, jsonPath } = await saveBill(wallet.address, wallet.private_key_wif, 'segwit', false, network, walletData);
+        let walletData;
+        if (backupKey) {
+            walletData = makeSegwitBackupWallet(network);
+        } else {
+            const wallet = BitcoinCrypto.generateSegwitAddress(network);
+            walletData = {
+                type:            'SegWit P2WPKH',
+                network,
+                address:         wallet.address,
+                private_key_wif: wallet.private_key_wif,
+                public_key_hex:  wallet.public_key_hex,
+            };
+        }
+        const { billPath, jsonPath } = await saveBill(walletData.address, walletData.private_key_wif,
+            backupKey ? BitcoinCrypto.SEGWIT_BACKUP_TYPE : 'segwit', false, network, walletData);
 
         if (openPreview) openFile(billPath);
 
@@ -724,7 +905,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 ...walletData,
                 bill_image: billPath,
                 metadata_json: jsonPath,
-                note: 'Bill opened in Preview. Fund the address, fold, and gift. Keep the WIF secret until the recipient is ready to sweep.',
+                note: backupKey
+                    ? 'Bill and .json saved. The .json holds both keys, the key of the bill and the backup key: ' +
+                        'whoever has it can take the coins. Store it securely. Give only the bill: never give the ' +
+                        'backup key or the .json along with it. Experimental: other wallet apps show a balance of 0 ' +
+                        'for the key of this bill. The recipient needs the sweep page that the bill links to, or this tool.'
+                    : 'Bill opened in Preview. Fund the address, fold, and gift. Keep the WIF secret until the recipient is ready to sweep.',
             }, null, 2),
         }];
         return {
@@ -732,8 +918,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             structuredContent: {
                 billImageBase64: await shrinkBillForPreview(billPath),
                 billFilename: path.basename(billPath),
-                address: wallet.address,
-                addressType: walletData.type,
+                address: walletData.address,
+                addressType: typeLabel(walletData.type),
                 network,
             },
         };
@@ -842,7 +1028,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
                 wallets.push({
                     file: jsonFile,
-                    type: data.type,
+                    type: typeLabel(data.type),
                     network: data.network,
                     address: data.address,
                     balance_btc: totalSat / 1e8,
@@ -867,15 +1053,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     // ── sweep_wallet ───────────────────────────────────────────────────────
     if (name === 'sweep_wallet') {
-        const wifStr      = args.wif;
-        const destination = args.destination;
-        const network     = args.network ?? 'mainnet';
+        const wifStr  = args.wif;
+        const network = args.network ?? 'mainnet';
 
         // Decode WIF to get raw private key
         const decoded = BitcoinCrypto.wifToPrivateKey(wifStr);
         const privkeyBytes = decoded.privateKey;
 
-        // Determine address type by trying SegWit first, then Taproot
+        // Determine address type by trying SegWit first, then Taproot, then SegWit with a backup key
         // SegWit: derive pubkey → hash160 → P2WPKH address
         const segwit = BitcoinCrypto.deriveSegwitAddressFromPrivkey(privkeyBytes, network);
 
@@ -886,25 +1071,48 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const tweakedKey = BitcoinCrypto.taprootTweakSeckey(privkeyBytes, null);
         const taprootUntweaked = BitcoinCrypto.deriveTaprootAddressFromTweakedPrivkey(tweakedKey, network);
 
-        // Fetch UTXOs for each possible address to find which one has funds
-        let address, addressType, signingKey, inputScriptpubkey;
+        const segwitBackup = segwitBackupOfBillKey(wifStr, network);
 
-        for (const candidate of [
-            { addr: segwit.address, type: 'segwit', key: privkeyBytes, sp: segwit.scriptpubkey },
-            { addr: taprootTweaked.address, type: 'taproot_tweaked', key: privkeyBytes, sp: taprootTweaked.scriptpubkey },
-            { addr: taprootUntweaked.address, type: 'taproot_untweaked', key: tweakedKey, sp: taprootUntweaked.scriptpubkey },
-        ]) {
-            const utxos = await fetchUtxos(candidate.addr, network);
-            if (utxos.length > 0) {
-                address = candidate.addr;
-                addressType = candidate.type;
-                signingKey = candidate.key;
-                inputScriptpubkey = candidate.sp;
+        // Output: 8 bytes amount, 1 byte length, then the script of the address
+        const vsizeWith = inputSize => (nInputs, paid) => 11 + nInputs * inputSize +
+            paid.reduce((sum, a) => sum + 9 + BitcoinCrypto._addressToScriptpubkey(a).length, 0);
+        const taprootCandidate = (addressType, { address, scriptpubkey }, key) => ({
+            address,
+            addressType,
+            vsizeFor: vsizeWith(58),
+            sign: (utxos, ...payment) =>
+                BitcoinCrypto.buildSignedTaprootSweepTx(key, utxos, scriptpubkey, ...payment),
+        });
+        const candidates = [
+            {
+                address: segwit.address,
+                addressType: 'segwit',
+                vsizeFor: vsizeWith(69),
+                sign: (...payment) => BitcoinCrypto.buildSignedSegwitSweepTx(privkeyBytes, ...payment),
+            },
+            taprootCandidate('taproot_tweaked', taprootTweaked, privkeyBytes),
+            taprootCandidate('taproot_untweaked', taprootUntweaked, tweakedKey),
+        ];
+        if (segwitBackup) {
+            candidates.push({
+                address: segwitBackup.address,
+                addressType: BitcoinCrypto.SEGWIT_BACKUP_TYPE,
+                vsizeFor: (...sizes) => BitcoinCrypto.segwitBackupSweepVsize(false, ...sizes),
+                sign: (...payment) => BitcoinCrypto.buildSignedSegwitBackupSweepTx(
+                    privkeyBytes, segwitBackup.billPubkey, segwitBackup.backupPubkey, ...payment),
+            });
+        }
+
+        // Fetch UTXOs for each possible address to find which one has funds
+        let found;
+        for (const candidate of candidates) {
+            if ((await fetchUtxos(candidate.address, network)).length > 0) {
+                found = candidate;
                 break;
             }
         }
 
-        if (!address) {
+        if (!found) {
             return {
                 content: [{
                     type: 'text',
@@ -914,6 +1122,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                             segwit: segwit.address,
                             taproot_tweaked: taprootTweaked.address,
                             taproot_untweaked: taprootUntweaked.address,
+                            ...(segwitBackup && { segwit_backup: segwitBackup.address }),
                         },
                         note: 'None of the derived addresses have any UTXOs.',
                     }, null, 2),
@@ -922,205 +1131,43 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
 
         // Re-fetch UTXOs for the address with funds
-        const utxos    = await fetchUtxos(address, network);
-        const totalSat = utxos.reduce((sum, u) => sum + u.value_sat, 0);
-
-        // Get fee rate
-        let feeRate = args.fee_rate;
-        if (!feeRate) {
-            const fees = await fetchFeeRates(network);
-            feeRate = fees.halfHourFee;
-        }
-
-        // Compute tip (tip_sats overrides tip_percent)
-        const tipPercent = args.tip_sats != null ? null : (args.tip_percent ?? 0.99);
-        const tipSat     = args.tip_sats != null
-            ? Math.floor(args.tip_sats)
-            : (tipPercent > 0 ? Math.floor(totalSat * tipPercent / 100) : 0);
-        const tipAddr    = TIP_ADDRESSES[network] || TIP_ADDRESSES.mainnet;
-
-        // Estimate vsize and fee (add 31 vB for P2WPKH tip output if tipping)
-        const nInputs = utxos.length;
-        const tipExtra = tipSat > 0 ? 31 : 0;
-        // Output: 8 bytes amount, 1 byte length, then the script of the destination
-        const destOutput = 9 + BitcoinCrypto._addressToScriptpubkey(destination).length;
-        const vsize = 11 + nInputs * (addressType === 'segwit' ? 69 : 58) + destOutput + tipExtra;
-        const feeSat     = Math.ceil(vsize * feeRate);
-        const sendSat    = totalSat - feeSat - tipSat;
-
-        if (sendSat <= 0) {
-            return {
-                content: [{
-                    type: 'text',
-                    text: JSON.stringify({
-                        error: 'Insufficient funds',
-                        balance_sats: totalSat,
-                        estimated_fee_sats: feeSat,
-                        tip_sats: tipSat,
-                        fee_rate: feeRate,
-                    }, null, 2),
-                }],
-            };
-        }
-
-        // Build extra outputs for tip
-        const extraOutputs = tipSat > 0 ? [{ address: tipAddr, value: tipSat }] : undefined;
-
-        // Build and sign transaction
-        let rawHex;
-        if (addressType === 'segwit') {
-            rawHex = BitcoinCrypto.buildSignedSegwitSweepTx(
-                signingKey, utxos, destination, sendSat, extraOutputs
-            );
-        } else {
-            rawHex = BitcoinCrypto.buildSignedTaprootSweepTx(
-                signingKey, utxos, inputScriptpubkey,
-                destination, sendSat, extraOutputs
-            );
-        }
-
-        // Broadcast
-        const txid = await broadcastTx(rawHex, network);
-
-        return {
-            content: [{
-                type: 'text',
-                text: JSON.stringify({
-                    status: 'broadcast',
-                    txid,
-                    from_address: address,
-                    address_type: addressType,
-                    to_address: destination,
-                    amount_sats: sendSat,
-                    amount_btc: sendSat / 1e8,
-                    fee_sats: feeSat,
-                    fee_rate_sat_vb: feeRate,
-                    tip_sats: tipSat,
-                    tip_percent: tipPercent,
-                    tip_address: tipSat > 0 ? tipAddr : undefined,
-                    explorer_url: network === 'regtest' ? `regtest:${txid}`
-                        : network === 'testnet4'
-                        ? `https://mempool.space/testnet4/tx/${txid}`
-                        : `https://mempool.space/tx/${txid}`,
-                }, null, 2),
-            }],
-        };
+        const utxos = await fetchUtxos(found.address, network);
+        return payOut({ args, network, utxos, ...found });
     }
 
     // ── recover_wallet ─────────────────────────────────────────────────────
     if (name === 'recover_wallet') {
-        const backupWif        = args.backup_wif;
-        const internalPubHex   = args.internal_pubkey_hex;
-        const destination      = args.destination;
-        const network          = args.network ?? 'mainnet';
+        const internalPubHex = args.internal_pubkey_hex;
+        const billPubHex     = args.bill_public_key_hex;
+        const network        = args.network ?? 'mainnet';
 
-        // Decode backup WIF
-        const decoded          = BitcoinCrypto.wifToPrivateKey(backupWif);
-        const backupPrivBytes  = decoded.privateKey;
+        // These texts never repeat a value: it can be a key in the wrong place.
+        if (!internalPubHex === !billPubHex) {
+            return jsonAnswer({
+                error: 'Give exactly one public key from the backup JSON: internal_pubkey_hex for a Taproot bill, ' +
+                    'or bill_public_key_hex for a SegWit bill with a backup key.',
+            });
+        }
+        if (internalPubHex && !/^[0-9a-f]{64}$/i.test(internalPubHex)) {
+            return jsonAnswer({ error: 'internal_pubkey_hex must be 64 hex characters.' });
+        }
+        if (billPubHex && !/^0[23][0-9a-f]{64}$/i.test(billPubHex)) {
+            return jsonAnswer({ error: 'bill_public_key_hex must be 66 hex characters that start with 02 or 03.' });
+        }
 
-        // Derive backup public key (x-only)
-        const { xOnly: backupPubX } = BitcoinCrypto.privateKeyToXonlyPubkey(backupPrivBytes);
+        const bill = billPubHex
+            ? segwitBackupRecovery(args.backup_wif, billPubHex, network)
+            : taprootRecovery(args.backup_wif, internalPubHex, network);
 
-        // Parse internal pubkey
-        const internalPubX     = hexToBytes(internalPubHex);
-
-        // Compute script tree hash and tweaked output key
-        const scriptTreeHash   = BitcoinCrypto.computeScriptTreeHashForBackup(backupPubX);
-        const { outputKeyX, parity } = BitcoinCrypto.taprootTweakPubkey(internalPubX, scriptTreeHash);
-
-        // Derive the address
-        const hrp = network === 'regtest' ? 'bcrt' : network === 'testnet4' ? 'tb' : 'bc';
-        const address = BitcoinCrypto.bech32Encode(hrp, 1, Array.from(outputKeyX), 'bech32m');
-        const inputScriptpubkey = BitcoinCrypto._addressToScriptpubkey(address);
-
-        // Fetch UTXOs
-        const utxos    = await fetchUtxos(address, network);
-        const totalSat = utxos.reduce((sum, u) => sum + u.value_sat, 0);
-
+        const utxos = await fetchUtxos(bill.address, network);
         if (utxos.length === 0) {
-            return {
-                content: [{
-                    type: 'text',
-                    text: JSON.stringify({
-                        error: 'No funds found',
-                        address,
-                        note: 'The reconstructed address has no UTXOs.',
-                    }, null, 2),
-                }],
-            };
+            return jsonAnswer({
+                error: 'No funds found',
+                address: bill.address,
+                note: 'The reconstructed address has no UTXOs.',
+            });
         }
-
-        // Get fee rate
-        let feeRate = args.fee_rate;
-        if (!feeRate) {
-            const fees = await fetchFeeRates(network);
-            feeRate = fees.halfHourFee;
-        }
-
-        // Compute tip (tip_sats overrides tip_percent)
-        const tipPercent = args.tip_sats != null ? null : (args.tip_percent ?? 0.99);
-        const tipSat     = args.tip_sats != null
-            ? Math.floor(args.tip_sats)
-            : (tipPercent > 0 ? Math.floor(totalSat * tipPercent / 100) : 0);
-        const tipAddr    = TIP_ADDRESSES[network] || TIP_ADDRESSES.mainnet;
-
-        const vsize   = BitcoinCrypto.taprootRecoveryVsize(
-            utxos.length, tipSat > 0 ? [destination, tipAddr] : [destination]);
-        const feeSat  = Math.ceil(vsize * feeRate);
-        const sendSat = totalSat - feeSat - tipSat;
-
-        if (sendSat <= 0) {
-            return {
-                content: [{
-                    type: 'text',
-                    text: JSON.stringify({
-                        error: 'Insufficient funds',
-                        balance_sats: totalSat,
-                        estimated_fee_sats: feeSat,
-                        tip_sats: tipSat,
-                        fee_rate: feeRate,
-                    }, null, 2),
-                }],
-            };
-        }
-
-        // Build extra outputs for tip
-        const extraOutputs = tipSat > 0 ? [{ address: tipAddr, value: tipSat }] : undefined;
-
-        // Build and sign script-path transaction
-        const rawHex = BitcoinCrypto.buildSignedTaprootScriptpathSweepTx(
-            backupPrivBytes, backupPubX,
-            internalPubX, parity,
-            utxos, inputScriptpubkey,
-            destination, sendSat, extraOutputs
-        );
-
-        // Broadcast
-        const txid = await broadcastTx(rawHex, network);
-
-        return {
-            content: [{
-                type: 'text',
-                text: JSON.stringify({
-                    status: 'broadcast',
-                    txid,
-                    from_address: address,
-                    address_type: 'taproot_script_path',
-                    to_address: destination,
-                    amount_sats: sendSat,
-                    amount_btc: sendSat / 1e8,
-                    fee_sats: feeSat,
-                    fee_rate_sat_vb: feeRate,
-                    tip_sats: tipSat,
-                    tip_percent: tipPercent,
-                    tip_address: tipSat > 0 ? tipAddr : undefined,
-                    explorer_url: network === 'regtest' ? `regtest:${txid}`
-                        : network === 'testnet4'
-                        ? `https://mempool.space/testnet4/tx/${txid}`
-                        : `https://mempool.space/tx/${txid}`,
-                }, null, 2),
-            }],
-        };
+        return payOut({ args, network, utxos, ...bill });
     }
 
     // ── open_wallet_app ────────────────────────────────────────────────────
@@ -1153,7 +1200,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 return {
                     bill: allFiles.includes(bill) && hasBothEnds(path.join(BILLS_DIR, bill)) ? bill : null,
                     metadata_json: jsonFile,
-                    type: data.type || null,
+                    type: typeLabel(data.type) || null,
                     network: data.network || null,
                     address: data.address || null,
                     has_backup_key: data.has_backup_key || false,
@@ -1208,7 +1255,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                     billImageBase64: preview,
                     billFilename: path.basename(filePath),
                     address: meta.address || '',
-                    addressType: meta.type || '',
+                    addressType: typeLabel(meta.type) || '',
                     network: meta.network || '',
                 },
             };

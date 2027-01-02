@@ -36,7 +36,7 @@ if (BUNDLE_DIR) {
 const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 28;
+const EXPECTED_TESTS = 36;
 
 const MANIFEST_PATH = path.join(PROJECT_ROOT, 'mcp', 'manifest.json');
 const MANIFEST_VERSION = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')).version;
@@ -85,6 +85,7 @@ function addressOpenedBy(wif, type) {
         key = BitcoinCrypto.wifToPrivateKey(wif).privateKey;
     } catch (_) { return null; }
     if (type === 'segwit') return BitcoinCrypto.deriveSegwitAddressFromPrivkey(key, 'mainnet').address;
+    if (type === 'segwit_backup') return BitcoinCrypto.deriveSegwitBackupFromBillKey(key, 'mainnet').address;
     if (type === 'taproot') key = BitcoinCrypto.taprootTweakSeckey(key, null);
     return BitcoinCrypto.deriveTaprootAddressFromTweakedPrivkey(key, 'mainnet').address;
 }
@@ -332,6 +333,393 @@ async function testBillNames() {
     } catch (e) { fail('a damaged picture', e.message); }
     fs.rmSync(viewerDir, { recursive: true, force: true });
     removeFixedTimeFiles();
+}
+
+// ── SegWit bills with a separate backup key, and small amounts ───────────────
+
+const toHex = BitcoinCrypto.bytesToHex;
+const fromHex = BitcoinCrypto.hexToBytes;
+const OTHER_KEY = '11'.repeat(32); // of nobody's bill
+
+// A server with a stand-in for the network: put() gives an address coins, sent() lists the transactions.
+async function withMempool(test) {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-mempool-'));
+    const sentFile = path.join(folder, 'sent');
+    let made = 0;
+    const net = {
+        // Every other address is empty then, unless it is in a list of addresses that get the same.
+        put(address, ...amounts) {
+            const coins = amounts.map(value => (
+                { txid: (++made).toString(16).padStart(64, '0'), vout: made % 3, value }));
+            fs.writeFileSync(path.join(folder, 'coins.json'), JSON.stringify(
+                Object.fromEntries([address].flat().map(a => [a, coins]))));
+            fs.rmSync(sentFile, { force: true });
+            return coins.map(({ txid, vout, value }) => ({ txid, vout, value_sat: value }));
+        },
+        sent: () => fs.existsSync(sentFile) ? fs.readFileSync(sentFile, 'utf8').trim().split('\n') : [],
+    };
+    net.put('none');
+    const client = new Client({ name: 'payment-test', version: '1.0.0' });
+    try {
+        await client.connect(new StdioClientTransport({
+            command: 'node',
+            args: ['--require', MOCK_MEMPOOL, SERVER_PATH],
+            cwd: PROJECT_ROOT,
+            env: { ...process.env, TEST_MEMPOOL: folder },
+        }));
+        return await test(client, net);
+    } finally {
+        await client.close();
+        fs.rmSync(folder, { recursive: true, force: true });
+    }
+}
+
+// The outputs as [amount, script in hex] and the witness items of each input in hex.
+function parseTx(hex) {
+    const raw = Buffer.from(hex, 'hex');
+    let at = 6; // version, marker and flag
+    const take = n => { at += n; return raw.subarray(at - n, at); };
+    const count = () => {
+        const n = take(1)[0];
+        assert(n < 0xfd, 'longer than this reader knows');
+        return n;
+    };
+    const list = read => Array.from({ length: count() }, read);
+    const inputs = list(() => { take(36); take(count()); take(4); });
+    const outputs = list(() => [Number(take(8).readBigUInt64LE()), take(count()).toString('hex')]);
+    const witnesses = inputs.map(() => list(() => take(count()).toString('hex')));
+    assert(at + 4 === raw.length, 'the transaction does not end where it should');
+    return { outputs, witnesses };
+}
+
+const scriptOf = address => toHex(BitcoinCrypto._addressToScriptpubkey(address));
+
+// Every way to spend a bill. size: vB of the transaction without its outputs, as in the fee.
+const WAYS = {
+    segwit: { size: n => 11 + 69 * n, make: network => {
+        const w = BitcoinCrypto.generateSegwitAddress(network);
+        return { address: w.address, args: { wif: w.private_key_wif } };
+    } },
+    taproot_untweaked: { size: n => 11 + 58 * n, make: network => {
+        const w = BitcoinCrypto.generateTaprootAddress(network);
+        return { address: w.address, args: { wif: w.private_key_wif } };
+    } },
+    taproot_tweaked: { size: n => 11 + 58 * n, make: network => {
+        const w = BitcoinCrypto.generateTaprootAddress(network, true);
+        return { address: w.address, args: {
+            wif: BitcoinCrypto.privateKeyToWif(fromHex(w.tweaked_private_key_hex), true, network) } };
+    } },
+    segwit_backup: { size: n => 10.5 + 78 * n, make: network => {
+        const w = BitcoinCrypto.generateSegwitBackupAddress(network);
+        return { address: w.address, args: { wif: w.private_key_wif }, w };
+    } },
+    'taproot_script_path, recovery': { size: n => 10.5 + 74.75 * n, make: network => {
+        const w = BitcoinCrypto.generateTaprootAddress(network, true);
+        return { address: w.address, args: {
+            backup_wif: w.backup_private_key_wif, internal_pubkey_hex: w.internal_pubkey_hex } };
+    } },
+    'segwit_backup, recovery': { size: n => 10.5 + 78.25 * n, make: network => {
+        const w = BitcoinCrypto.generateSegwitBackupAddress(network);
+        return { address: w.address, args: {
+            backup_wif: w.backup_private_key_wif, bill_public_key_hex: w.public_key_hex }, w };
+    } },
+};
+const spend = (client, bill, args) => callToolJSON(client,
+    bill.args.wif ? 'sweep_wallet' : 'recover_wallet', { ...bill.args, network: 'mainnet', ...args });
+
+// The smallest amount to each kind of address, and the vB of an output to it.
+const DESTINATIONS = [
+    { address: BitcoinCrypto.deriveSegwitAddressFromPrivkey(fromHex(OTHER_KEY), 'mainnet').address, limit: 294, vb: 31 },
+    { address: BitcoinCrypto.deriveTaprootAddressFromTweakedPrivkey(fromHex(OTHER_KEY), 'mainnet').address, limit: 330, vb: 43 },
+    { address: BitcoinCrypto.deriveSegwitBackupFromBillKey(fromHex(OTHER_KEY), 'mainnet').address, limit: 330, vb: 43 },
+];
+const TIP = { address: 'bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f', limit: 294, vb: 31 };
+
+async function testBackupKeyBills() {
+    const files = [];
+    const generate = async (client, args) => {
+        const answer = await client.callTool({ name: 'generate_segwit_wallet', arguments: args });
+        const r = JSON.parse(answer.content[0].text);
+        files.push(r.bill_image, r.metadata_json);
+        return { r, view: answer.structuredContent };
+    };
+
+    // ── test_generate_segwit_backup ──────────────────────────────────────
+    try {
+        await withMempool(async client => {
+            for (const network of ['mainnet', 'testnet4', 'regtest']) {
+                const { r, view } = await generate(client, { network, backup_key: true });
+                const text = fs.readFileSync(r.metadata_json, 'utf8');
+                const { generated_at, private_key_wif, public_key_hex, has_backup_key, ...rest } = JSON.parse(text);
+                // No message shows a key.
+                const key = BitcoinCrypto.segwitBackupKeyFromWif(private_key_wif, network);
+                const bill = BitcoinCrypto.deriveSegwitBackupFromBillKey(key, network);
+                assert(bill.address === r.address, `${network}: the key opens another address`);
+                // What recover.html does with the whole file, as it is.
+                const read = BitcoinCrypto.readSegwitBackupFile(JSON.parse(text));
+                assert(read.address === r.address && read.network === network, `${network}: the site reads another bill`);
+                assert(toHex(read.backupPrivkey) === toHex(bill.backupPrivkey), `${network}: another backup key`);
+                // The same fields as the file of the site, and three more.
+                assert(JSON.stringify(rest) === JSON.stringify(
+                    BitcoinCrypto.buildSegwitBackupFile(bill.backupPrivkey, bill.billPubkey, network)),
+                `${network}: not the fields of the site's file`);
+                assert(generated_at && has_backup_key === true && public_key_hex === toHex(bill.billPubkey),
+                    `${network}: a field is wrong`);
+                assert(r.private_key_wif === private_key_wif && r.has_backup_key === true, `${network}: another result`);
+                assert(/both keys/.test(r.note) && /whoever has it can take the coins/.test(r.note)
+                    && /never give the backup key/.test(r.note), `${network}: the note does not warn`);
+                assert(view.addressType === 'SegWit (backup key)' && view.address === r.address, `${network}: wrong viewer`);
+
+                assert(await readBillCode(r.bill_image, 35, 469, 284, 283) === r.address.toUpperCase(),
+                    `${network}: the address code is not readable or has another text`);
+                assert(await readBillCode(r.bill_image, 1525, 40, 283, 284) ===
+                    'https://byteapps.com/bitcoin-gift-paper-wallet/sweep.html#' +
+                    new URLSearchParams({ wif: private_key_wif, network, type: 'segwit_backup' }),
+                `${network}: the private key code is not readable or has another text`);
+            }
+        });
+        pass('generate_segwit_wallet (backup key): file, picture and viewer (3 networks)');
+    } catch (e) { fail('generate_segwit_wallet (backup key)', e.message); }
+
+    // ── test_segwit_backup_listed ────────────────────────────────────────
+    try {
+        await withMempool(async (client, net) => {
+            const ordinary = (await generate(client, {})).r;
+            const off = (await generate(client, { backup_key: false })).r;
+            const { r } = await generate(client, { backup_key: true });
+            // Without the option nothing is new.
+            for (const plain of [ordinary, off]) {
+                assert(Object.keys(plain).join() ===
+                    'type,network,address,private_key_wif,public_key_hex,bill_image,metadata_json,note'
+                    && plain.type === 'SegWit P2WPKH'
+                    && plain.address === addressOpenedBy(plain.private_key_wif, 'segwit'), 'an ordinary bill changed');
+            }
+            net.put(r.address, 1000);
+            const { wallets } = await callToolJSON(client, 'check_all_balances', { network: 'mainnet' });
+            const counted = wallets.filter(w => w.address === r.address);
+            assert(counted.length === 1 && counted[0].balance_sats === 1000, `counted ${counted.length} times`);
+            assert(counted[0].type === 'SegWit (backup key)', 'wrong type in the balances');
+            const list = (await callToolJSON(client, 'list_generated_wallets')).wallets;
+            const listed = list.filter(w => w.address === r.address);
+            assert(listed.length === 1 && listed[0].type === 'SegWit (backup key)' && listed[0].has_backup_key === true
+                && listed[0].bill === path.basename(r.bill_image), 'wrong in the list');
+            assert(list.find(w => w.address === ordinary.address).has_backup_key === false, 'ordinary bill wrong in the list');
+            for (const [bill, type] of [[r, 'SegWit (backup key)'], [ordinary, 'SegWit P2WPKH']]) {
+                const { structuredContent: view } = await client.callTool({
+                    name: 'open_wallet_bill', arguments: { filename: path.basename(bill.bill_image) } });
+                assert(view.addressType === type && view.address === bill.address, `opened as ${view.addressType}`);
+            }
+        });
+        pass('a bill with a backup key is listed, counted once and opened; ordinary bills are as before');
+    } catch (e) { fail('a bill with a backup key in the lists', e.message); }
+
+    for (const f of files) fs.rmSync(f, { force: true });
+
+    // ── test_sweep_segwit_backup, test_recover_segwit_backup ─────────────
+    for (const way of ['segwit_backup', 'segwit_backup, recovery']) {
+        const isRecovery = way.endsWith('recovery');
+        try {
+            await withMempool(async (client, net) => {
+                for (const amounts of [[100000], [40000, 50000, 60000]]) {
+                    for (const { address: destination, vb } of DESTINATIONS) {
+                        for (const [rate, tip] of [[2, 0], [undefined, 1000]]) { // undefined: the recommended 3
+                            const bill = WAYS[way].make('mainnet');
+                            const coins = net.put(bill.address, ...amounts);
+                            const r = await spend(client, bill, { destination, fee_rate: rate, tip_sats: tip });
+                            const total = amounts.reduce((a, b) => a + b);
+                            const fee = Math.ceil(WAYS[way].size(coins.length) + vb + (tip && TIP.vb)) * (rate || 3);
+                            assert(r.status === 'broadcast' && r.address_type === 'segwit_backup'
+                                && r.from_address === bill.address && r.tip_note === undefined, 'not sent');
+                            assert(r.fee_sats === fee && r.tip_sats === tip && r.amount_sats === total - fee - tip,
+                                `fee ${r.fee_sats}, expected ${fee}`);
+
+                            // RFC 6979: the same key and coins give the same bytes, so this shows which key signed.
+                            const key = fromHex(isRecovery ? bill.w.backup_private_key_hex : bill.w.private_key_hex);
+                            const expected = BitcoinCrypto.buildSignedSegwitBackupSweepTx(key,
+                                fromHex(bill.w.public_key_hex), fromHex(bill.w.backup_public_key_hex), coins,
+                                destination, total - fee - tip, tip ? [{ address: TIP.address, value: tip }] : []);
+                            assert(net.sent().length === 1 && net.sent()[0] === expected, 'another transaction');
+                            const { outputs, witnesses } = parseTx(net.sent()[0]);
+                            assert(outputs.length === (tip ? 2 : 1) && outputs[0][0] === r.amount_sats
+                                && outputs[0][1] === scriptOf(destination), 'other outputs');
+                            assert(witnesses.length === amounts.length && witnesses.every(items =>
+                                items.length === (isRecovery ? 3 : 2) && items.at(-1) === bill.w.script_hex
+                                && (!isRecovery || items[1] === '')), 'the witness shows another key');
+                        }
+                    }
+                }
+            });
+            pass(`${isRecovery ? 'recover_wallet' : 'sweep_wallet'} (SegWit backup key): 12 payments, witness included`);
+        } catch (e) { fail(way, e.message); }
+    }
+
+    // ── test_sweep_candidates ────────────────────────────────────────────
+    try {
+        await withMempool(async (client, net) => {
+            const key = BitcoinCrypto.generatePrivateKey();
+            const destination = DESTINATIONS[0].address;
+            const cases = [
+                ['its own network', true, 'mainnet', 'mainnet', true],
+                ['testnet4', true, 'testnet4', 'testnet4', true],
+                ['another network', true, 'testnet4', 'mainnet', false],
+                ['uncompressed', false, 'mainnet', 'mainnet', false],
+            ];
+            for (const [label, compressed, keyNetwork, network, known] of cases) {
+                const bill = { args: { wif: BitcoinCrypto.privateKeyToWif(key, compressed, keyNetwork) } };
+                const backup = BitcoinCrypto.deriveSegwitBackupFromBillKey(key, network).address;
+                const segwit = BitcoinCrypto.deriveSegwitAddressFromPrivkey(key, network).address;
+                net.put('none');
+                const none = await spend(client, bill, { network, destination });
+                assert(none.error === 'No funds found', `${label}: no error`);
+                assert(Object.keys(none.checked_addresses).join() ===
+                    `segwit,taproot_tweaked,taproot_untweaked${known ? ',segwit_backup' : ''}`, `${label}: other addresses`);
+                assert(none.checked_addresses.segwit === segwit
+                    && none.checked_addresses.segwit_backup === (known ? backup : undefined), `${label}: wrong address`);
+                if (!known) {
+                    net.put(backup, 100000);
+                    assert((await spend(client, bill, { network, destination })).error === 'No funds found'
+                        && net.sent().length === 0, `${label}: swept with a key that cannot belong to the bill`);
+                }
+                // The other types behave as before.
+                net.put(segwit, 100000);
+                const r = await spend(client, bill, { network, destination, fee_rate: 1, tip_sats: 0 });
+                assert(r.address_type === 'segwit' && r.amount_sats === 100000 - 111
+                    && net.sent().length === 1, `${label}: the ordinary bill is not swept`);
+                if (known) {
+                    // All four addresses have coins, then one less each time.
+                    const order = ['segwit', 'taproot_tweaked', 'taproot_untweaked', 'segwit_backup'];
+                    for (let i = 0; i < order.length; i++) {
+                        net.put(order.slice(i).map(type => none.checked_addresses[type]), 100000);
+                        const { address_type } = await spend(client, bill, { network, destination, fee_rate: 1 });
+                        assert(address_type === order[i], `${label}: ${address_type} before ${order[i]}`);
+                    }
+                }
+            }
+        });
+        pass('sweep_wallet: the backup-key address is the last one tried, and left out for a key that cannot fit');
+    } catch (e) { fail('sweep_wallet: addresses tried', e.message); }
+
+    // ── test_recover_refusals ────────────────────────────────────────────
+    try {
+        await withMempool(async (client, net) => {
+            const { address, w } = WAYS['segwit_backup, recovery'].make('mainnet');
+            net.put(address, 100000);
+            const wif = (hex, compressed, network) => BitcoinCrypto.privateKeyToWif(fromHex(hex), compressed, network);
+            const good = { backup_wif: w.backup_private_key_wif, bill_public_key_hex: w.public_key_hex };
+            const internal = w.public_key_hex.slice(2);
+            const cases = [
+                ['both', { ...good, internal_pubkey_hex: internal }, /exactly one/],
+                ['neither', { backup_wif: good.backup_wif }, /exactly one/],
+                ['both empty', { ...good, bill_public_key_hex: '', internal_pubkey_hex: '' }, /exactly one/],
+                ['short', { ...good, bill_public_key_hex: internal }, /66 hex/],
+                ['a key', { ...good, bill_public_key_hex: w.private_key_wif }, /66 hex/],
+                ['a key as the internal one', { backup_wif: good.backup_wif, internal_pubkey_hex: w.private_key_hex + '00' }, /64 hex/],
+                ['a WIF as the internal one', { backup_wif: good.backup_wif, internal_pubkey_hex: w.private_key_wif }, /64 hex/],
+                ['not on the curve', { ...good, bill_public_key_hex: `02${'00'.repeat(31)}05` }, /public key/],
+                ['another network', { ...good, backup_wif: wif(w.backup_private_key_hex, true, 'testnet4') }, /test network/],
+                ['uncompressed', { ...good, backup_wif: wif(w.backup_private_key_hex, false, 'mainnet') }, /cannot belong/],
+                ["the bill's key", { ...good, backup_wif: w.private_key_wif }, /the same as the key of the bill/],
+                ['a swapped destination', { ...good, destination: w.private_key_wif }, /not a valid address/],
+            ];
+            for (const [label, args, expected] of cases) {
+                const error = await client.callTool({ name: 'recover_wallet',
+                    arguments: { destination: DESTINATIONS[0].address, fee_rate: 1, ...args } })
+                    .then(r => r.isError ? r.content[0].text : JSON.parse(r.content[0].text).error, e => e.message);
+                for (const secret of [w.private_key_hex, w.backup_private_key_hex]) {
+                    assert(![secret, wif(secret, true, 'mainnet'), wif(secret, false, 'mainnet'), wif(secret, true, 'testnet4')]
+                        .some(text => String(error).includes(text)), `${label}: the error shows a key`);
+                }
+                assert(expected.test(error), `${label}: no error, or another one`);
+                assert(net.sent().length === 0, `${label}: sent`);
+            }
+            // The same call without a mistake works.
+            const r = await callToolJSON(client, 'recover_wallet',
+                { ...good, destination: DESTINATIONS[0].address, fee_rate: 1 });
+            assert(r.status === 'broadcast' && net.sent().length === 1, 'the right call was refused');
+        });
+        pass('recover_wallet: wrong keys are refused, and no error shows one (12 cases)');
+    } catch (e) { fail('recover_wallet: wrong keys', e.message); }
+}
+
+async function testPayments() {
+    // ── test_small_tip ───────────────────────────────────────────────────
+    try {
+        await withMempool(async (client, net) => {
+            const { address: destination, vb } = DESTINATIONS[0];
+            for (const [way, { size, make }] of Object.entries(WAYS)) {
+                // [the tip asked for, the tip paid, whether the answer says that it was left out]
+                for (const [asked, tip, leftOut] of [
+                    [{ tip_sats: 294 }, 294, false],
+                    [{ tip_sats: 294.9 }, 294, false],
+                    [{ tip_sats: 293 }, 0, true],
+                    [{ tip_sats: 0 }, 0, false],
+                    [{ tip_sats: -5000 }, 0, true],
+                    [{ tip_sats: 'Infinity' }, 0, true], // JSON has no number for it
+                    [{ tip_sats: 'all' }, 0, true],
+                    [{}, 396, false], // 0.99 % of 40,000
+                    [{ tip_percent: 0.735 }, 294, false],
+                    [{ tip_percent: 0.734 }, 0, true],
+                    [{ tip_percent: 0 }, 0, false],
+                    [{ tip_percent: -50 }, 0, true],
+                    [{ tip_percent: 'Infinity' }, 0, true],
+                    [{ tip_percent: 'some' }, 0, true],
+                ]) {
+                    const label = `${way}, ${JSON.stringify(asked)}`;
+                    const bill = make('mainnet');
+                    net.put(bill.address, 15000, 25000);
+                    const r = await spend(client, bill, { destination, fee_rate: 2, ...asked });
+                    const fee = Math.ceil(size(2) + vb + (tip && TIP.vb)) * 2;
+                    assert(r.status === 'broadcast', `${label}: ${r.error}`);
+                    assert(r.tip_sats === tip && r.fee_sats === fee && r.amount_sats === 40000 - tip - fee,
+                        `${label}: tip ${r.tip_sats}, fee ${r.fee_sats}`);
+                    assert(leftOut ? /left out.* 294 sats/.test(r.tip_note) : r.tip_note === undefined,
+                        `${label}: the answer is wrong about the tip`);
+                    assert(r.tip_address === (tip ? TIP.address : undefined), `${label}: another tip address`);
+                    assert(JSON.stringify(parseTx(net.sent()[0]).outputs) === JSON.stringify([
+                        [40000 - tip - fee, scriptOf(destination)], ...(tip ? [[tip, scriptOf(TIP.address)]] : [])]),
+                    `${label}: other outputs`);
+                }
+            }
+        });
+        pass('a tip too small to pay is left out, and its sats go to the destination (6 ways)');
+    } catch (e) { fail('a tip too small to pay', e.message); }
+
+    // ── test_small_rest ──────────────────────────────────────────────────
+    try {
+        await withMempool(async (client, net) => {
+            for (const [way, { size, make }] of Object.entries(WAYS)) {
+                for (const { address: destination, limit, vb } of DESTINATIONS) {
+                    const fee = tip => Math.ceil(size(1) + vb + (tip && TIP.vb)) * 2;
+                    // [the tip, what is left, whether a lower tip helps]
+                    for (const [tip, left, helps] of [
+                        [0, limit], [0, limit - 1, false], [0, 0, false], [0, -40, false],
+                        [500, limit], [500, limit - 1, true], [500, 0, true], [500, -40, true],
+                        // Without the tip and its output exactly the limit is left, and one less.
+                        [500, limit - 500 - 2 * TIP.vb, true], [500, limit - 500 - 2 * TIP.vb - 1, false],
+                    ]) {
+                        const label = `${way}, tip ${tip}, ${left} left, limit ${limit}`;
+                        const bill = make('mainnet');
+                        const total = left + fee(tip) + tip;
+                        net.put(bill.address, total);
+                        const r = await spend(client, bill, { destination, fee_rate: 2, tip_sats: tip });
+                        if (helps === undefined) {
+                            assert(r.status === 'broadcast' && r.amount_sats === left, `${label}: ${r.error}`);
+                            assert(net.sent().length === 1 && parseTx(net.sent()[0]).outputs[0][0] === left,
+                                `${label}: another amount`);
+                            continue;
+                        }
+                        assert(r.error && !r.status && net.sent().length === 0, `${label}: sent`);
+                        assert(r.balance_sats === total && r.estimated_fee_sats === fee(tip) && r.tip_sats === tip
+                            && r.left_sats === left && r.smallest_sats === limit && r.lower_tip_helps === helps,
+                        `${label}: wrong in the error`);
+                        assert(r.note.includes(` ${left} sats are left`) && r.note.includes(` is ${limit} sats`)
+                            && r.note.includes('Lower the tip.') === helps, `${label}: wrong text`);
+                    }
+                }
+            }
+        });
+        pass('a rest too small to send is an error and nothing is broadcast (6 ways, 3 kinds of address)');
+    } catch (e) { fail('a rest too small to send', e.message); }
 }
 
 async function main() {
@@ -676,6 +1064,8 @@ async function main() {
     await client.close();
 
     await testBillNames();
+    await testBackupKeyBills();
+    await testPayments();
 
     // ── test_initialize_version_bundle ───────────────────────────────────
     // Mimic .mcpb layout: manifest.json at root, server/index.js entry point.

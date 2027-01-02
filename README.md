@@ -120,10 +120,10 @@ An ordinary SegWit bill has no second key. **Download Backup** saves `bill_priva
 
 ### SegWit Backup Key (experimental)
 
-A SegWit bill with a separate backup key. To make one, choose SegWit, then tick **Separate Backup Key**. It is off by default. The sweep and recover pages handle it; the Claude Desktop tool does not know it and finds no coins on such a bill.
+A SegWit bill with a separate backup key. To make one, choose SegWit, then tick **Separate Backup Key**. It is off by default. The sweep and recover pages handle it, and so does the Claude Desktop tool since version 1.5.3: `generate_segwit_wallet` with `backup_key`. Older versions of the tool find no coins on such a bill.
 
 - **The bill** says "SegWit (backup key)" and opens with the sweep page, type `segwit_backup`. Its address differs from the usual SegWit address of the same key, so other wallets show 0.
-- **The backup file**, `segwit_backup_key_<start of the address>.json`, holds the backup key and not the bill's key. Save it with **Download Backup Key**; the page does not show the key. Import it on the recover page. Whoever has the file can take the coins.
+- **The backup file**, `segwit_backup_key_<start of the address>.json`, holds the backup key and not the bill's key. Save it with **Download Backup Key**; the page does not show the key. Import it on the recover page. Whoever has the file can take the coins. The `.json` that the Claude Desktop tool saves can be imported too, but it also holds the bill's key.
 - **Which key spent the coins** shows in the transaction. Open it in a block explorer, show its details and count the items in the witness of each input:
 
   | Items | Spent with |
@@ -287,12 +287,12 @@ See [`docs/mcp_setup.md`](docs/mcp_setup.md) for Claude Code configuration and m
 
 | Tool | Description |
 |------|-------------|
-| `generate_segwit_wallet` | Generate a SegWit (bc1q...) wallet + bill image |
+| `generate_segwit_wallet` | Generate a SegWit (bc1q...) wallet + bill image, with optional separate backup key (experimental) |
 | `generate_taproot_wallet` | Generate a Taproot (bc1p...) wallet, with optional backup key |
 | `check_balance` | Check the Bitcoin balance of any address |
 | `check_all_balances` | Check balances of all generated wallets at once |
 | `sweep_wallet` | Sweep all funds from a paper wallet to a destination address (with optional tip) |
-| `recover_wallet` | Recover funds using the backup key (Taproot script-path spend, with optional tip) |
+| `recover_wallet` | Recover funds using the backup key (Taproot, or SegWit with a backup key, with optional tip) |
 | `open_wallet_app` | Open the web app (generator, sweep, or recover page) |
 | `list_generated_wallets` | List previously generated bill images |
 | `open_wallet_bill` | Open a specific bill by filename |
