@@ -347,6 +347,97 @@ def test_empty_bill_reports_zero_balance(site):
     assert not site.broadcasts()
 
 
+# The text of an element line by line, as it is laid out, and whether a part of it stands outside its box
+LINES = """selector => {
+    const box = document.querySelector(selector), edge = box.getBoundingClientRect().right + 0.5;
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), lines = [];
+    let bottom = -Infinity, outside = box.scrollWidth > box.clientWidth;
+    while (walker.nextNode()) {
+        for (let i = 0; i < walker.currentNode.length; i++) {
+            const range = document.createRange();
+            range.setStart(walker.currentNode, i);
+            range.setEnd(walker.currentNode, i + 1);
+            const rect = range.getBoundingClientRect();
+            if (rect.width && rect.top >= bottom) lines.push('');
+            if (rect.width) { bottom = rect.bottom - 1; outside ||= rect.right > edge; }
+            if (lines.length) lines[lines.length - 1] += range.toString();
+        }
+    }
+    return [lines.map(line => line.trim()), outside || document.documentElement.scrollWidth > innerWidth];
+}"""
+
+
+def assert_amount_in_one_piece(page, selector, sats, more=""):
+    """On a narrow screen: the exact text, broken only before "(" or before what follows the amount"""
+    amount, btc = f"{sats:,} sats", f"({sats // 10**8}.{sats % 10**8:08d} BTC)"
+    assert page.text_content(selector) == f"{amount} {btc}{more and ' ' + more}", f"{selector}: another text"
+    lines, outside = page.evaluate(LINES, selector)
+    assert not outside, f"{selector}: wider than the screen"
+    assert len(lines) > 1, f"setup: {selector} fits on one line"
+    assert lines[0] == amount and " ".join(lines[1:]) == f"{btc} {more}".strip() and lines[1].startswith(btc), \
+        f"{selector} breaks as {lines}"
+
+
+def test_amounts_break_only_before_the_bracket(site):
+    coin = [0]
+
+    def sweep_page(page):
+        page.goto("about:blank")
+        page.goto(f"{site.base}/sweep.html#wif={WIF_1}&network=mainnet&type=segwit")
+        return "#btnSweep"
+
+    def recover_page(page):
+        page.goto(f"{site.base}/recover.html")
+        page.fill("#backupWifInput", WIF_1)
+        page.fill("#internalPubkeyInput", "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+        page.select_option("#networkSelect", "mainnet")
+        return "#btnRecover"
+
+    for open_page, coin[0] in itertools.product((sweep_page, recover_page), (1_234_567, 2_099_999_912_345_678)):
+        with site.page() as page:
+            page.set_viewport_size({"width": 360, "height": 800})
+            page.route("**/api/address/*/utxo", lambda route: route.fulfill(
+                json=[{"txid": UTXO_TXID, "vout": 0, "value": coin[0]}]))
+            button = open_page(page)
+            page.click("#btnDerive")
+            page.click("#btnCheckBalance")
+            page.wait_for_selector("#cardStep3:not(.hidden)")
+            page.wait_for_function("rate => document.getElementById('feeRate').value === rate", arg=str(FEE_RATE))
+            # Step 3 hides the step with the balance as soon as there is one, so show it again to measure it.
+            page.evaluate("() => showCard('cardStep2')")
+            assert_amount_in_one_piece(page, "#balanceDisplay", coin[0], "\u2014 1 UTXO(s)")
+            page.evaluate("() => showCard('cardStep3')")
+
+            # An equal amount is not written again: a screen reader would say it again.
+            page.evaluate("""() => {
+                window.__writes = 0;
+                new MutationObserver(all => { window.__writes += all.length; }).observe(
+                    document.getElementById('receiveAmount'), { childList: true, characterData: true, subtree: true });
+            }""")
+            page.fill("#destAddress", "b")
+            assert page.evaluate("() => window.__writes") == 0, "an equal amount was written again"
+
+            if coin[0] == 1_234_567:  # a problem is a sentence, and wraps like one
+                if not page.is_visible("#feeRate"):
+                    page.click("#feeRateToggle")
+                page.fill("#feeRate", "20000")
+                lines, outside = page.evaluate(LINES, "#receiveAmount")
+                assert " ".join(lines) == "Insufficient funds for this fee rate" and len(lines) > 1, lines
+                assert not outside, "the problem is wider than the screen"
+                page.fill("#feeRate", str(FEE_RATE))
+
+            page.fill("#destAddress", ADDRESS_1)
+            sent = int(page.text_content("#receiveAmount").split()[0].replace(",", ""))
+            assert_amount_in_one_piece(page, "#receiveAmount", sent)
+            page.click(button)
+            page.wait_for_selector("#cardResult:not(.hidden)")
+            assert parse_tx(site.broadcasts()[-1])[1][0][0] == sent, "another amount was sent than is shown"
+            page.evaluate("""() => [...document.querySelectorAll('#resultBox .info-label')].find(
+                label => label.textContent.startsWith('Amount')).nextSibling.id = 'sentAmount'""")
+            assert_amount_in_one_piece(page, "#sentAmount", sent)
+            assert not page.evaluate(LINES, "#resultBox")[1], "a row of the result is wider than the screen"
+
+
 def recover(site, page):
     details, _link = generate(page, site.base, "taproot", backup=True)
     backup_wif = details["Backup Private Key (WIF)"]
@@ -1413,6 +1504,12 @@ def test_choice_is_there_before_the_scripts(site):
     def button_top(page):
         return page.evaluate("() => document.getElementById('generateBtn').getBoundingClientRect().top + scrollY")
 
+    def button(page):
+        return page.evaluate("""() => {
+            const button = document.getElementById('generateBtn');
+            return [button.innerText.trim(), button.disabled, button.getBoundingClientRect().height];
+        }""")
+
     for width, network in itertools.product((360, 390, 820, 1280), ("mainnet", "testnet4")):
         with site.page() as page:
             page.set_viewport_size({"width": width, "height": 800})
@@ -1426,6 +1523,10 @@ def test_choice_is_there_before_the_scripts(site):
             assert page.evaluate("() => typeof updateSegwitBackupOption") == "undefined", "setup: scripts ran"
             assert page.is_visible(CHOICE), "not offered before the scripts"
             early = button_top(page)
+            label, disabled, height = button(page)
+            assert (label, disabled) == ("Loading\u2026", True), "nothing says why a press does nothing yet"
+            # Firefox would bring "disabled" back after a reload otherwise. This browser does not.
+            assert page.get_attribute("#generateBtn", "autocomplete") == "off"
             page.select_option("#networkSelect", network)
             page.check(TICK)
             late.append(True)
@@ -1434,19 +1535,52 @@ def test_choice_is_there_before_the_scripts(site):
             page.wait_for_load_state("load")
             assert page.is_visible(CHOICE) and page.is_checked(TICK), f"{width}: the early tick was lost"
             assert button_top(page) == early, f"{width}: the button moved when the scripts ran"
-            # After the probe the faucet link goes, which can shorten the links at the top (as before this
-            # choice existed). So compare with the network list, which stands above the choice.
-            def gap():
-                return page.evaluate("""() => document.getElementById('generateBtn').getBoundingClientRect().top
-                    - document.getElementById('networkSelect').getBoundingClientRect().top""")
-            before = gap()
+            assert button(page) == ["Generate New Wallet", False, height], f"{width}: not ready, or another height"
             wait_until_held(page, probes)
             probes[0].continue_()
             page.wait_for_selector('#networkSelect option[value="regtest"]', state="detached")
             assert page.is_checked(TICK), f"{width}: the early tick was lost after the probe"
-            assert gap() == before, f"{width}: the choice changed its height after the probe"
+            assert button_top(page) == early, f"{width}: the button moved after the probe"
             page.evaluate(WATCH_GENERATOR)
             assert make(page) == backup_key_made(network), "another kind of bill than is shown"
+
+
+def test_missing_script_is_told_on_the_button(site):
+    """Without one of the three files no bill can be made, and the page must say so."""
+    for name in ("bitcoin_crypto", "qr_generator", "bill_generator"):
+        with site.page() as page:
+            page.route(f"**/js/{name}.js", lambda route: route.fulfill(status=503))
+            page.goto(f"{site.base}/")
+            assert page.inner_text("#generateBtn").strip() == "Could not load. Reload the page.", name
+            assert page.is_disabled("#generateBtn"), f"{name}: the button can be pressed"
+            page.wait_for_function("() => document.getElementById('keyQuestionSpoken').textContent"
+                                   " === 'Could not load. Reload the page.'")
+            page.hover("#generateBtn", force=True)
+            page.wait_for_timeout(300)  # past the transition
+            ratio = contrast_of(page, "#generateBtn")
+            assert ratio >= 4.5, f"{name}: the label is too faint, {ratio:.2f}"
+            assert page.eval_on_selector("#generateBtn", "e => [getComputedStyle(e).transform,"
+                   " getComputedStyle(e).boxShadow]") == ["none", "none"], f"{name}: lifts under the pointer"
+            page.click("#optTaproot")  # the rest of the page still answers, without an error
+            assert page.is_visible("#backupOption"), name
+        logged = [p for p in site.problems if p.startswith("console error at") and f"/js/{name}.js: " in p and "503" in p]
+        assert len(logged) == 1, f"{name}: {len(logged)} failed loads, expected 1"
+        site.problems.remove(logged[0])
+
+
+def test_choice_follows_a_restored_network(site):
+    """A browser can restore the network after the scripts ran, without a change event, before "pageshow"."""
+    with site.page() as page:
+        # This browser restores it before the scripts, so the late restoring is played here. "pageshow" is real.
+        page.add_init_script("""addEventListener('DOMContentLoaded', () => {
+            document.getElementById('networkSelect').value = 'testnet4'; });""")
+        # Without a local server the end of its probe would hide that "pageshow" was missed.
+        page.route(f"**{HEALTH_PROBE}", lambda r: r.fulfill(json={"status": "ok"}))
+        page.goto(f"{site.base}/")
+        assert page.input_value("#networkSelect") == "testnet4", "setup: not restored"
+        page.check(TICK)
+        page.select_option("#networkSelect", "mainnet")
+        assert not page.is_checked(TICK), "the tick for testnet4 was kept for mainnet"
 
 
 def test_backup_key_bill_for_mainnet_only_when_ticked(site):
@@ -1700,17 +1834,30 @@ def disabled_at_once(page, button, replace):
 
 
 def contrast_of(page, selector):
-    """Of the text of an element, on the lightest colour that the page has behind it."""
+    """Of the text of an element, on the worst colour that the page has behind it (every stop of a gradient)."""
     return page.evaluate("""selector => {
         const rgba = c => { const v = c.match(/[\\d.]+/g).map(Number); return [v.slice(0, 3), v[3] ?? 1]; };
+        const over = (under, [c, a]) => under.map((u, i) => c[i] * a + u * (1 - a));
         const layers = [];
         for (let e = document.querySelector(selector); e && e !== document.body; e = e.parentElement)
-            layers.unshift(rgba(getComputedStyle(e).backgroundColor));
-        const back = layers.reduce((under, [c, a]) => under.map((u, i) => c[i] * a + u * (1 - a)), [15, 52, 96]);
+            layers.unshift(getComputedStyle(e));
+        let backs = [[15, 52, 96]], unders = backs;
+        for (const style of layers) {
+            unders = backs;
+            backs = backs.map(back => over(back, rgba(style.backgroundColor)));
+            const stops = style.backgroundImage.match(/rgba?\\([^)]*\\)/g);
+            if (stops) backs = backs.flatMap(back => stops.map(stop => over(back, rgba(stop))));
+        }
         const light = c => c.map(v => v / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
             .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-        const text = light(rgba(getComputedStyle(document.querySelector(selector)).color)[0]);
-        return (Math.max(text, light(back)) + 0.05) / (Math.min(text, light(back)) + 0.05);
+        const style = getComputedStyle(document.querySelector(selector));
+        const color = rgba(style.color)[0], o = Number(style.opacity);
+        // A faded element lets what is under it through, its text as much as its background.
+        return Math.min(...backs.map((back, i) => {
+            const under = unders[i % unders.length];
+            const [t, k] = [color, back].map(c => light(over(under, [c, o])));
+            return (Math.max(t, k) + 0.05) / (Math.min(t, k) + 0.05);
+        }));
     }""", selector)
 
 
@@ -2131,15 +2278,36 @@ def expect_failure(site, page, act):
 
 
 def test_early_click_waits_for_the_picture(site):
+    def height(page, button):
+        return page.eval_on_selector(button, "e => e.getBoundingClientRect().height")
+
     with site.page() as page:
         held = []
         open_generator(page, site, lambda route: held.append(route))
+        page.wait_for_selector("#generateBtn:not([disabled])")
+        ready = height(page, "#generateBtn")
         page.dblclick("#generateBtn")
         assert_waiting(page)
+        assert height(page, "#generateBtn") == ready, "another height while generating"
         wait_until_held(page, held)
         held[0].continue_()
         assert_one_bill(page, ["generateSegwitAddress", "mainnet", False],
                         ["segwit", False, "mainnet"])
+
+
+    with site.page() as page:  # the faucet's button shows a spinner too
+        held = []
+        page.route(f"**{HEALTH_PROBE}", lambda route: route.fulfill(json={"status": "ok"}))
+        page.route("**/api/faucet", lambda route: held.append(route))
+        page.goto(f"{site.base}/faucet.html", wait_until="networkidle")
+        ready = height(page, "#fundBtn")
+        page.fill("#addressInput", ADDRESS_1)
+        page.click("#fundBtn")
+        wait_until_held(page, held)
+        assert height(page, "#fundBtn") == ready, "faucet: another height while funding"
+        held[0].fulfill(json={"txid": BROADCAST_TXID, "address": ADDRESS_1, "amount_btc": "1.0",
+                              "amount_sat": 100_000_000})
+        page.wait_for_selector("#resultCard.visible")
 
 
 def test_double_click_makes_one_wallet(site):
@@ -2236,7 +2404,118 @@ def test_picture_that_never_arrives(site):
                         ["segwit", False, "mainnet"])
 
 
+def test_top_links_do_not_move_and_show_the_faucet_only_with_the_server(site):
+    faucet = '.nav-links a[href="faucet.html"]'
+
+    def below(page):  # the top of what follows the links
+        return page.evaluate(
+            "() => document.querySelector('.nav-links').nextElementSibling.getBoundingClientRect().top + scrollY")
+
+    for name, ok in itertools.product(("index.html", "sweep.html", "recover.html", "donate.html"), (False, True)):
+        with site.page() as page:
+            page.set_viewport_size({"width": 390, "height": 800})
+            probes = []
+            page.route(f"**{HEALTH_PROBE}", lambda route: probes.append(route))
+            page.goto(f"{site.base}/{name}", wait_until="domcontentloaded")
+            wait_until_held(page, probes)
+            assert not page.is_visible(faucet), f"{name}: offered before the server has answered"
+            early = below(page)
+            with page.expect_response(lambda r: HEALTH_PROBE in r.url):
+                if ok:
+                    probes[0].fulfill(json={"status": "ok"})
+                else:
+                    probes[0].continue_()  # the static host has no such address
+            assert all(h < 25 for h in page.eval_on_selector_all(
+                ".nav-links a", "all => all.map(a => a.getBoundingClientRect().height)")), f"{name}: a link breaks"
+            if ok:
+                page.wait_for_selector(faucet, state="visible")
+            else:
+                page.wait_for_timeout(200)  # the page has handled the answer
+                assert not page.is_visible(faucet), f"{name}: offered without a server"
+                assert below(page) == early, f"{name}: the page moved by {below(page) - early} px"
+
+
+def test_filled_buttons_have_readable_text(site):
+    """Dark text on every filled orange, green and blue surface, also under the pointer."""
+    filled = {
+        "index.html": ["#generateBtn", ".badge-segwit", ".badge-taproot",
+                       "#results .download-btn:not([id])", "#downloadBackupBtn", "#downloadSegwitBackupBtn",
+                       "#keyQuestionDownload", "#keyQuestionMake"],
+        "sweep.html": ["#btnDerive", "#btnCheckBalance", "#btnSweep", ".fee-preset.active", ".tip-preset.active"],
+        "recover.html": ["#btnDerive", "#btnCheckBalance", "#btnRecover"],
+        "faucet.html": ["#fundBtn"],
+    }
+    # Everything is shown at once: only the colours matter here.
+    show = """.results, .hidden, .card, #keyQuestion, #keyQuestionDone, #feeRateBody, #tipBody
+        { display: block !important; } .download-btn { display: inline-flex !important; }
+        * { transition: none !important; }"""
+    for name, selectors in filled.items():
+        with site.page() as page:
+            page.goto(f"{site.base}/{name}")
+            page.wait_for_load_state("networkidle")
+            page.add_style_tag(content=show)
+            page.evaluate("""() => {
+                document.querySelectorAll('[hidden]').forEach(e => e.hidden = false);
+                document.querySelector('.fee-preset')?.classList.add('active');
+                // A disabled button is faded on purpose, and sweep and recover disable theirs with no amount.
+                document.querySelectorAll('button').forEach(b => b.disabled = false);
+            }""")
+            for selector in selectors:
+                for state in ("normal", "under the pointer"):
+                    page.mouse.move(0, 0)
+                    if state != "normal":
+                        page.hover(selector)
+                    ratio = contrast_of(page, selector)
+                    assert ratio >= 4.5, f"{name} {selector} {state}: {ratio:.2f}"
+                # A spinner that takes the place of the text has to be seen as well.
+                if selector.startswith(("#btn", "#fund", "#generate")):
+                    spinner, back = page.eval_on_selector(selector, """button => {
+                        const own = button.querySelector('.spinner');
+                        const spinner = own || button.appendChild(document.createElement('div'));
+                        spinner.className = 'spinner';
+                        const color = getComputedStyle(spinner).borderTopColor;
+                        if (!own) spinner.remove();
+                        return [color, getComputedStyle(button).color];
+                    }""")
+                    assert spinner == back, f"{name} {selector}: spinner {spinner}, text {back}"
+            if name == "index.html":  # outlined, so its orange text stays
+                assert page.eval_on_selector("#downloadBillKeyBtn", "e => getComputedStyle(e).color") \
+                    == "rgb(247, 147, 26)"
+
+
+def test_taproot_address_keeps_a_margin_on_the_bill(site):
+    """The widest and narrowest letters an address can have, and made ones, on the drawn canvas."""
+    band = 801  # ADDRESS_TEXT_BOX of js/bill_generator.js
+    with site.page() as page:
+        page.goto(f"{site.base}/")
+        margins = page.evaluate("""wif => {
+            const drawn = [];
+            const original = CanvasRenderingContext2D.prototype.fillText;
+            const addresses = ['bc1p' + 'm'.repeat(58), 'bc1p' + 'w'.repeat(58), 'bcrt1p' + 'm'.repeat(58),
+                               'bc1p' + 'l'.repeat(58)];
+            for (const network of ['mainnet', 'testnet4', 'regtest'])
+                for (let i = 0; i < 3; i++)
+                    addresses.push(BitcoinCrypto.generateTaprootAddress(network, false).address);
+            CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
+                if (addresses.includes(text)) drawn.push([rest[0], this.measureText(text).width]);
+                return original.call(this, text, ...rest);
+            };
+            for (const address of addresses)
+                BillGenerator.generateBillOnCanvas(document.createElement('canvas'),
+                    document.createElement('canvas'), address, wif, 'taproot', false, 'mainnet');
+            CanvasRenderingContext2D.prototype.fillText = original;
+            return drawn;
+        }""", WIF_1)
+        assert len(margins) == 13, f"{len(margins)} addresses drawn"
+        for left, width in margins:
+            assert left - 348 >= 12 and 348 + band - (left + width) >= 12, \
+                f"margins of {left - 348:.1f} and {348 + band - left - width:.1f} px"
+
+
 TESTS = [
+    test_top_links_do_not_move_and_show_the_faucet_only_with_the_server,
+    test_filled_buttons_have_readable_text,
+    test_taproot_address_keeps_a_margin_on_the_bill,
     test_every_page_loads_with_csp,
     test_donation_and_tip_destinations_use_byteapps_address,
     test_new_bill_sweeps_without_sending_key,
@@ -2244,6 +2523,7 @@ TESTS = [
     test_second_bill_in_the_same_tab,
     test_testnet4_bill_uses_testnet4_tip_address,
     test_empty_bill_reports_zero_balance,
+    test_amounts_break_only_before_the_bracket,
     test_recover_with_backup_key,
     test_hostile_txid_is_shown_as_text,
     test_segwit_backup_holds_the_key_of_the_bill,
@@ -2268,6 +2548,8 @@ TESTS = [
     test_changed_backup_file_is_refused,
     test_choice_of_a_backup_key_after_every_switch,
     test_choice_is_there_before_the_scripts,
+    test_missing_script_is_told_on_the_button,
+    test_choice_follows_a_restored_network,
     test_backup_key_bill_for_mainnet_only_when_ticked,
     test_backup_key_bill_follows_the_choices_at_the_click,
     test_backup_key_bill_and_its_file,

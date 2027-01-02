@@ -68,6 +68,7 @@
             text-decoration: none;
             font-size: 0.9rem;
             margin: 0 0.75rem;
+            white-space: nowrap;
         }
 
         .nav-links a:hover { text-decoration: underline; }
@@ -139,8 +140,8 @@
             margin-bottom: 0.5rem;
         }
 
-        .badge-segwit { background: #3498db; color: white; }
-        .badge-taproot { background: var(--btc-orange); color: white; }
+        .badge-segwit { background: #3498db; color: var(--btc-dark); }
+        .badge-taproot { background: var(--btc-orange); color: var(--btc-dark); }
 
         .backup-option {
             display: none;
@@ -207,10 +208,11 @@
         .generate-btn {
             display: block;
             width: 100%;
+            min-height: 57px;  /* the height with the spinner */
             padding: 1rem 2rem;
             font-size: 1.1rem;
             font-weight: 600;
-            color: white;
+            color: var(--btc-dark);
             background: linear-gradient(135deg, var(--btc-orange), #e8850f);
             border: none;
             border-radius: 12px;
@@ -234,12 +236,21 @@
             transform: none;
         }
 
+        .generate-btn.failed:disabled {
+            opacity: 1;
+            background: rgba(231, 76, 60, 0.12);
+            border: 1px solid var(--danger);
+            color: #e8a0a0;
+            box-shadow: none;
+            cursor: default;
+        }
+
         .generate-btn .spinner {
             display: none;
             width: 20px;
             height: 20px;
-            border: 3px solid rgba(255,255,255,0.3);
-            border-top: 3px solid white;
+            border: 3px solid rgba(26,26,46,0.3);
+            border-top: 3px solid var(--btc-dark);
             border-radius: 50%;
             animation: spin 0.8s linear infinite;
             margin: 0 auto;
@@ -317,7 +328,7 @@
             padding: 0.8rem 1.8rem;
             font-size: 1rem;
             font-weight: 600;
-            color: white;
+            color: var(--btc-dark);
             background: var(--success);
             border: none;
             border-radius: 10px;
@@ -484,7 +495,7 @@
         <div class="nav-links">
             <a href="sweep.html">Sweep Funds</a>
             <a href="recover.html">Backup Recovery</a>
-            <a href="faucet.html">Regtest Faucet</a>
+            <a href="faucet.html" hidden>Regtest Faucet</a>
             <a href="donate.html">Donate</a>
         </div>
 
@@ -544,8 +555,9 @@
                 </label>
             </div>
 
-            <button class="generate-btn" id="generateBtn" onclick="generateWallet(this)">
-                <span class="btn-text">Generate New Wallet</span>
+            <!-- The end of the script below enables it. Firefox would keep "disabled" after a reload without autocomplete="off". -->
+            <button class="generate-btn" id="generateBtn" onclick="generateWallet(this)" disabled autocomplete="off">
+                <span class="btn-text">Loading…</span>
                 <div class="spinner"></div>
             </button>
 
@@ -687,7 +699,7 @@
             }
         }
 
-        loadBillPicture();
+        if (window.BillGenerator) loadBillPicture();
 
         // Detect server
         (async function init() {
@@ -703,10 +715,8 @@
                 const regtestOpt = document.querySelector('#networkSelect option[value="regtest"]');
                 if (regtestOpt) regtestOpt.remove();
                 updateSegwitBackupOption();
-                // Hide faucet link
-                document.querySelectorAll('.nav-links a').forEach(a => {
-                    if (a.href.includes('faucet')) a.style.display = 'none';
-                });
+            } else {
+                document.querySelector('.nav-links a[href="faucet.html"]').hidden = false;
             }
         })();
 
@@ -1102,6 +1112,19 @@
             updateLeaveWarning();
             if (fromQuestion) showKeyQuestion(true);
             else closeKeyQuestion();
+        }
+
+        // Only now does a press work. Without one of the three files above no bill can be made.
+        const filesLoaded = Boolean(window.BitcoinCrypto && window.QRGenerator && window.BillGenerator);
+        document.querySelector('#generateBtn .btn-text').textContent =
+            filesLoaded ? 'Generate New Wallet' : 'Could not load. Reload the page.';
+        document.getElementById('generateBtn').disabled = !filesLoaded;
+        document.getElementById('generateBtn').classList.toggle('failed', !filesLoaded);
+        if (!filesLoaded) {
+            // A moment later: screen readers announce text that arrives, not what is there from the start.
+            setTimeout(() => {
+                document.getElementById('keyQuestionSpoken').textContent = 'Could not load. Reload the page.';
+            }, 100);
         }
     </script>
 </body>

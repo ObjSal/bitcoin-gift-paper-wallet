@@ -65,6 +65,7 @@
             text-decoration: none;
             font-size: 0.9rem;
             margin: 0 0.75rem;
+            white-space: nowrap;
         }
 
         .nav-links a:hover { text-decoration: underline; }
@@ -180,7 +181,7 @@
         .fee-preset.active,
         .tip-preset.active {
             background: var(--btc-orange);
-            color: #fff;
+            color: var(--btc-dark);
             border-color: #e8850f;
         }
 
@@ -192,7 +193,7 @@
             padding: 0.8rem 1.8rem;
             font-size: 1rem;
             font-weight: 600;
-            color: white;
+            color: var(--btc-dark);
             border: none;
             border-radius: 10px;
             cursor: pointer;
@@ -258,6 +259,8 @@
 
         .info-value.problem { color: #e8a0a0; }
         #receiveAmount { word-break: normal; overflow-wrap: anywhere; }
+        /* A line breaks between these parts, and inside one only if it is wider than the line */
+        .amount-part { display: inline-block; max-width: 100%; }
 
         .info-label {
             font-size: 0.75rem;
@@ -287,8 +290,8 @@
             display: inline-block;
             width: 18px;
             height: 18px;
-            border: 3px solid rgba(255,255,255,0.3);
-            border-top: 3px solid white;
+            border: 3px solid rgba(26,26,46,0.3);
+            border-top: 3px solid var(--btc-dark);
             border-radius: 50%;
             animation: spin 0.8s linear infinite;
         }
@@ -366,7 +369,7 @@
         <div class="nav-links">
             <a href="./">Generator</a>
             <a href="recover.html">Backup Recovery</a>
-            <a href="faucet.html">Regtest Faucet</a>
+            <a href="faucet.html" hidden>Regtest Faucet</a>
             <a href="donate.html">Donate</a>
         </div>
 
@@ -598,10 +601,8 @@
             if (!serverMode) {
                 const regtestOpt = document.querySelector('#networkSelect option[value="regtest"]');
                 if (regtestOpt) regtestOpt.remove();
-                document.querySelectorAll('.nav-links a').forEach(a => {
-                    if (a.href.includes('faucet')) a.style.display = 'none';
-                });
             } else {
+                document.querySelector('.nav-links a[href="faucet.html"]').hidden = false;
                 document.getElementById('securityNotice').innerHTML =
                     '<strong>Security Notice:</strong> All signing happens in your browser. ' +
                     'In regtest mode, signed transactions are broadcast via the local server.';
@@ -1115,9 +1116,8 @@
             state.totalSat = data.total_sat;
             state.nInputs = data.count;
 
-            const btc = (data.total_sat / 1e8).toFixed(8);
-            document.getElementById('balanceDisplay').textContent =
-                `${data.total_sat.toLocaleString()} sats (${btc} BTC) \u2014 ${data.count} UTXO(s)`;
+            document.getElementById('balanceDisplay').replaceChildren(
+                amountParts(data.total_sat, `\u2014 ${data.count} UTXO(s)`));
             document.getElementById('balanceInfo').classList.remove('hidden');
 
             // The second address was not shown for checking before this step
@@ -1211,11 +1211,25 @@
                 : `The smallest amount that can be sent is ${limit.toLocaleString()}.`);
         }
 
+        // "N sats (X BTC)", each half in a part of its own, so that a line breaks only between them
+        function amountParts(sats, ...more) {
+            const parts = document.createDocumentFragment();
+            for (const text of [`${sats.toLocaleString()} sats`, `(${(sats / 1e8).toFixed(8)} BTC)`, ...more]) {
+                const part = document.createElement('span');
+                part.className = 'amount-part';
+                part.textContent = text;
+                if (parts.hasChildNodes()) parts.append(' ');
+                parts.append(part);
+            }
+            return parts;
+        }
+
         // Without a problem, the amount
         function showReceiveAmount(receiveSat, problem) {
-            document.getElementById('receiveAmount').classList.toggle('problem', problem !== null);
-            setText('receiveAmount',
-                problem ?? `${receiveSat.toLocaleString()} sats (${(receiveSat / 1e8).toFixed(8)} BTC)`);
+            const el = document.getElementById('receiveAmount');
+            el.classList.toggle('problem', problem !== null);
+            const shown = problem ?? amountParts(receiveSat);
+            if (el.textContent !== (problem ?? shown.textContent)) el.replaceChildren(shown);
         }
 
         function updateFeeEstimate() {
@@ -1350,9 +1364,7 @@
                     appendResultRow('Transaction ID', txidSafe ? txid : String(txid || ''));
                 }
                 resultBox.appendChild(document.createElement('br'));
-                appendResultRow(
-                    'Amount Sent',
-                    `${amountSat.toLocaleString()} sats (${(amountSat / 1e8).toFixed(8)} BTC)`);
+                appendResultRow('Amount Sent', amountParts(amountSat));
                 resultBox.appendChild(document.createElement('br'));
                 appendResultRow('Fee', `${feeSat.toLocaleString()} sats (${vsize} vB)`);
                 resultBox.appendChild(document.createElement('br'));
