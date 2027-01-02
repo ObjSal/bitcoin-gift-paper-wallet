@@ -1411,6 +1411,8 @@ def test_no_backup_key_bill_for_mainnet(site):
         page.check(TICK)
         assert make(page) == BACKUP_KEY_BILL
         page.select_option("#networkSelect", "mainnet")
+        with page.expect_download():  # else the page asks before it replaces this bill
+            page.click(BACKUP_KEY)
         assert make(page, ".new-btn") == ordinary, "Generate Another"
 
         # Past the controls: refused before a key is made
@@ -1529,6 +1531,9 @@ def test_texts_on_every_kind_of_bill(site):
                               ("tweaked", lambda: page.check("#backupCheckbox"))):
             prepare()
             make(page)
+            if kind == "segwit_backup":
+                with page.expect_download():  # else the page asks before the next bill
+                    page.click(BACKUP_KEY)
             rows, drawn = details_of(page), page.evaluate("() => window.__texts")
             wif = next(v for k, v in rows.items() if k.endswith("ON BILL"))
             tweaked = kind == "tweaked"
@@ -1540,6 +1545,373 @@ def test_texts_on_every_kind_of_bill(site):
             address = drawn[-2]
             assert 348 <= address["left"] and address["right"] <= 1149, f"{kind}: the address is too wide"
             assert ("Arial Narrow" in address["font"]) == (kind != "segwit"), f"{kind}: lettering of the address"
+
+
+# ── The backup key that was not downloaded ──────────────────────────────────
+
+QUESTION = "#keyQuestion"
+ASKERS = ("#generateBtn", ".new-btn")  # both buttons that replace the bill
+GO_ON, CANCEL, DOWNLOAD = "#keyQuestionGoOn", "#keyQuestionCancel", "#keyQuestionDownload"
+MAKE, AGAIN, STAY = "#keyQuestionMake", "#keyQuestionAgain", "#keyQuestionStay"  # after a download
+TITLE = "The backup key of this bill is not downloaded yet."
+TEXT = ("A new bill replaces this one, and its backup key is then gone for ever. You could no longer take "
+        "the coins back: only whoever holds the bill could move them.")
+LOOK = "Is the backup key file in your Downloads folder? Then move it somewhere safe."
+
+
+def unsaved_bill(page, site):
+    open_watched(page, site)
+    page.select_option("#networkSelect", "testnet4")
+    page.check(TICK)
+    assert make(page) == BACKUP_KEY_BILL
+
+
+def snapshot(page):
+    """Everything about the bill: keys made, the bill in memory, what is shown of it."""
+    return page.evaluate("""() => [window.__made.length, window.__bills.length, JSON.stringify(currentWallet),
+        document.getElementById('billImage').src, document.getElementById('walletDetails').innerHTML]""")
+
+
+def assert_unchanged(page, before):
+    page.wait_for_timeout(200)  # a bill is made at once when its picture is loaded
+    same = snapshot(page) == before
+    assert same, "a key was made or the bill changed"
+
+
+def focused(page, selector):
+    return page.evaluate("s => document.activeElement === document.querySelector(s)", selector)
+
+
+def assert_asked(page, button, downloaded=False):
+    assert page.is_visible(QUESTION), "no question"
+    shown = [MAKE, AGAIN, STAY] if downloaded else [DOWNLOAD, CANCEL, GO_ON]
+    assert page.eval_on_selector_all(f"{QUESTION} button", """all => all.filter(b => b.offsetParent)
+        .map(b => '#' + b.id)""") == shown, "other buttons, or another order"
+    assert focused(page, AGAIN if downloaded else DOWNLOAD), "the focus is not in the question"
+    words = " ".join(page.inner_text(QUESTION).split())
+    assert words.startswith(LOOK if downloaded else f"{TITLE} {TEXT}"), "other words"
+    assert "saved" not in words.lower(), "the page claims that a file was saved"
+    assert page.inner_text("#keyQuestionSpoken") == (LOOK if downloaded else f"{TITLE} {TEXT}"), "not read out"
+    group = page.get_by_role("group", name=LOOK if downloaded else TITLE)
+    assert group.count() == 1, "not a group with this name"
+    assert page.evaluate("""([question, button]) => {
+        const q = document.querySelector(question), b = document.querySelector(button);
+        const box = q.getBoundingClientRect();
+        return (b.closest('.action-bar') || b).nextElementSibling === q
+            && box.top >= 0 && box.bottom <= innerHeight + 1;
+    }""", [QUESTION, button]), "the question is not at the button, or not in view"
+    assert page.evaluate("s => getComputedStyle(document.querySelector(s)).scrollMarginTop", QUESTION) == "16px"
+    for choice in shown:
+        assert page.locator(choice).bounding_box()["height"] >= 44, f"{choice}: too low to press"
+
+
+def disabled_at_once(page, button, replace):
+    """Press the button; whether the button that replaces the bill is disabled at that moment."""
+    return page.evaluate("""([button, replace]) => {
+        document.querySelector(button).click();
+        return document.querySelector(replace).disabled; }""", [button, replace])
+
+
+def contrast_of(page, selector):
+    """Of the text of an element, on the lightest colour that the page has behind it."""
+    return page.evaluate("""selector => {
+        const rgba = c => { const v = c.match(/[\\d.]+/g).map(Number); return [v.slice(0, 3), v[3] ?? 1]; };
+        const layers = [];
+        for (let e = document.querySelector(selector); e && e !== document.body; e = e.parentElement)
+            layers.unshift(rgba(getComputedStyle(e).backgroundColor));
+        const back = layers.reduce((under, [c, a]) => under.map((u, i) => c[i] * a + u * (1 - a)), [15, 52, 96]);
+        const light = c => c.map(v => v / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+            .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const text = light(rgba(getComputedStyle(document.querySelector(selector)).color)[0]);
+        return (Math.max(text, light(back)) + 0.05) / (Math.min(text, light(back)) + 0.05);
+    }""", selector)
+
+
+def test_unsaved_backup_key_is_asked_about_first(site):
+    with site.page() as page:
+        page.set_viewport_size({"width": 360, "height": 700})
+        unsaved_bill(page, site)
+        assert not page.is_visible(QUESTION), "asked without a press"
+        before = snapshot(page)
+        for button in ASKERS:
+            for stay in (lambda: page.click(CANCEL), lambda: page.keyboard.press("Escape")):
+                page.click(button)
+                assert_asked(page, button)
+                assert_unchanged(page, before)
+                stay()
+                assert not page.is_visible(QUESTION), "the question stays open"
+                assert page.inner_text("#keyQuestionSpoken") == ""
+                assert focused(page, button), "the focus did not go back"
+                assert_unchanged(page, before)
+            # A double press asks once and makes nothing.
+            page.dblclick(button)
+            assert_asked(page, button)
+            assert_unchanged(page, before)
+            page.click(CANCEL)
+            # The button that replaces the bill cannot be pressed at once, and shows it.
+            assert disabled_at_once(page, button, GO_ON), "can be pressed as the question appears"
+            assert float(page.eval_on_selector(GO_ON, "e => getComputedStyle(e).opacity")) < 0.6, \
+                "does not look disabled"
+            page.wait_for_selector(f"{GO_ON}:not([disabled])")
+            assert_unchanged(page, before)
+            assert contrast_of(page, GO_ON) >= 4.5, "too faint to read"
+            looks = [page.eval_on_selector(b, "e => [getComputedStyle(e).color, getComputedStyle(e).borderColor]")
+                     for b in (CANCEL, GO_ON)]
+            assert looks[0][0] != looks[1][0] and looks[0][1] != looks[1][1], "a twin of Cancel"
+            page.click(CANCEL)
+
+
+def test_going_on_without_the_backup_key_makes_one_bill(site):
+    """The choices on the page at that moment count, also when they were changed after the question."""
+    for button in ASKERS:
+        for change, expected in (
+                (lambda page: None, BACKUP_KEY_BILL),
+                (lambda page: page.click("#optTaproot"),
+                 (["generateTaprootAddress", "testnet4"], ["taproot", False, "testnet4"])),
+                (lambda page: page.select_option("#networkSelect", "mainnet"),
+                 (["generateSegwitAddress", "mainnet"], ["segwit", False, "mainnet"]))):
+            with site.page() as page:
+                unsaved_bill(page, site)
+                old = shown_address(page)
+                page.click(button)
+                change(page)
+                assert page.evaluate("() => window.__made.length") == 1, "a key before the answer"
+                page.dblclick(GO_ON)
+                page.wait_for_function("() => window.__bills.length === 2")
+                page.wait_for_selector("#generateBtn:not([disabled])")
+                made, bills = page.evaluate("() => [window.__made, window.__bills]")
+                assert len(made) == len(bills) == 2, "a double press made two bills"
+                assert (made[-1], bills[-1]) == expected, "another bill than was asked for"
+                assert shown_address(page) != old and not page.is_visible(QUESTION)
+
+
+def test_after_a_download_from_the_question(site):
+    """The question stays and asks to look for the file. Nothing is replaced until the person says so."""
+    for button in ASKERS:
+        for choice in ("make", "again", "stay", "escape", "the same button"):
+            with site.page() as page, tempfile.TemporaryDirectory() as folder:
+                unsaved_bill(page, site)
+                old = shown_address(page)
+                page.click(button)
+                with page.expect_download() as download:
+                    assert disabled_at_once(page, DOWNLOAD, MAKE), "can be pressed as the question changes"
+                assert download.value.suggested_filename == f"segwit_backup_key_{old[:12]}.json"
+                assert_asked(page, button, downloaded=True)
+                assert shown_address(page) == old and page.evaluate("() => window.__made.length") == 1
+                if choice == "make":
+                    page.dblclick(MAKE)
+                    page.wait_for_function("() => window.__bills.length === 2")
+                    page.wait_for_selector("#generateBtn:not([disabled])")
+                    assert page.evaluate("() => window.__made.length") == 2, "a double press made two bills"
+                    assert shown_address(page) != old and not page.is_visible(QUESTION)
+                    continue
+                if choice == "again":
+                    file = json.loads(save(page, AGAIN, folder).read_text())
+                    assert file["address"] == old, "the file is for another bill"
+                    assert [p.name for p in pathlib.Path(folder).iterdir()] == [
+                        f"segwit_backup_key_{old[:12]}_2.json"]
+                    assert_asked(page, button, downloaded=True)
+                    page.click(STAY)
+                elif choice == "stay":
+                    page.click(STAY)
+                elif choice == "escape":
+                    page.keyboard.press("Escape")
+                if choice != "the same button":
+                    assert not page.is_visible(QUESTION) and focused(page, button), "not closed, or no focus back"
+                    assert shown_address(page) == old
+                assert make(page, button) == BACKUP_KEY_BILL, "asked again after the download"
+                assert not page.is_visible(QUESTION)
+                # The next bill has another key, which was not downloaded.
+                page.click(button)
+                assert_asked(page, button)
+
+
+def test_no_question_after_a_download_under_the_bill(site):
+    for button in ASKERS:
+        for open_first in (False, True):
+            with site.page() as page, tempfile.TemporaryDirectory() as folder:
+                unsaved_bill(page, site)
+                old = shown_address(page)
+                if open_first:
+                    page.click(button)
+                assert json.loads(save(page, BACKUP_KEY, folder).read_text())["address"] == old
+                assert not page.is_visible(QUESTION), "a question after this download"
+                assert make(page, button) == BACKUP_KEY_BILL and not page.is_visible(QUESTION)
+
+
+def test_download_that_fails_does_not_count(site):
+    for button in (DOWNLOAD, BACKUP_KEY):
+        with site.page() as page, tempfile.TemporaryDirectory() as folder:
+            unsaved_bill(page, site)
+            page.click(".new-btn")
+            page.evaluate("""() => { window.__Blob = Blob;
+                window.Blob = function () { throw new Error('no room for a file'); }; }""")
+            with page.expect_event("pageerror"):
+                page.click(button)
+            assert site.problems == ["page error: no room for a file"]
+            site.problems.clear()
+            assert page.evaluate("() => !currentWallet.keyCopies"), "counted as a download"
+            assert warns(page), "no question before leaving any more"
+            assert page.is_visible(DOWNLOAD) and not page.is_visible(MAKE), "the question changed"
+            page.click(CANCEL)
+            page.click(".new-btn")
+            assert_asked(page, ".new-btn")
+            page.evaluate("() => { window.Blob = window.__Blob; }")
+            path = save(page, button, folder)
+            assert path.name == f"segwit_backup_key_{shown_address(page)[:12]}.json", "counted before"
+
+
+def test_failed_new_bill_keeps_the_old_one_and_its_question(site):
+    with site.page() as page, tempfile.TemporaryDirectory() as folder:
+        unsaved_bill(page, site)
+        before = snapshot(page)[2:]
+        page.evaluate("""() => { window.__draw = BillGenerator.generateBillDataURL;
+            BillGenerator.generateBillDataURL = () => { throw new Error('no picture'); }; }""")
+        for button in ASKERS:
+            page.click(button)
+            expect_alert(site, page, lambda: page.click(GO_ON), "Generation failed: no picture")
+            page.wait_for_selector("#generateBtn:not([disabled])")
+            assert snapshot(page)[2:] == before, "the bill, its picture or its details changed"
+            assert warns(page), "no question before leaving any more"
+            page.click(button)
+            assert_asked(page, button)
+            page.click(CANCEL)
+        file = json.loads(save(page, BACKUP_KEY, folder).read_text())
+        assert file["address"] == shown_address(page), "the file is for another bill than is shown"
+
+
+def test_held_enter_does_not_run_through_the_question(site):
+    with site.page() as page:
+        unsaved_bill(page, site)
+        downloads = []
+        page.on("download", downloads.append)
+
+        def hold(times=5):
+            for _ in range(times):  # the second and later ones are repeats
+                page.keyboard.down("Enter")
+            page.keyboard.up("Enter")
+            page.wait_for_timeout(300)
+
+        page.focus(".new-btn")
+        hold()
+        assert not downloads, "the held key pressed a button in the question"
+        assert_asked(page, ".new-btn")
+        hold()  # on the download button
+        assert len(downloads) == 1, f"{len(downloads)} downloads from one held key"
+        assert_asked(page, ".new-btn", downloaded=True)
+        page.wait_for_selector(f"{MAKE}:not([disabled])")
+        page.focus(MAKE)
+        page.keyboard.down("Enter")
+        page.wait_for_function("() => window.__bills.length === 2")
+        page.keyboard.up("Enter")
+
+
+def test_recovery_link_of_the_note_keeps_the_bill(site):
+    with site.page() as page:
+        unsaved_bill(page, site)
+        before = snapshot(page)
+        with page.expect_popup() as popup:
+            page.click("#segwitBackupNote a")
+        other = popup.value
+        other.wait_for_load_state("networkidle")
+        assert other.url == f"{site.base}/recover.html"
+        assert other.evaluate("() => window.opener === null"), "the new tab can reach the bill"
+        other.close()
+        assert page.url == f"{site.base}/"
+        assert_unchanged(page, before)
+
+
+def test_no_question_for_other_kinds(site):
+    with site.page() as page:
+        open_watched(page, site)
+        page.select_option("#networkSelect", "testnet4")
+        page.check(TICK)  # chosen, but no bill yet
+        page.uncheck(TICK)
+        for prepare in (lambda: None, lambda: page.click("#optTaproot"), lambda: page.check("#backupCheckbox")):
+            prepare()
+            for button in ("#generateBtn", ".new-btn", "#generateBtn"):
+                make(page, button)
+                assert not page.is_visible(QUESTION)
+        # The new choice alone asks nothing: the bill on the page counts.
+        page.click("#optSegwit")
+        page.check(TICK)
+        assert make(page, ".new-btn") == BACKUP_KEY_BILL and not page.is_visible(QUESTION)
+
+
+def warns(page):
+    """Whether the page asks the browser to ask before it is left."""
+    return page.evaluate("""() => {
+        const e = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(e);
+        return e.defaultPrevented; }""")
+
+
+def test_leave_question_only_while_the_backup_key_is_unsaved(site):
+    def reload_asks(page):
+        """Try to reload and stay; True if the browser asked."""
+        asked = []
+        page.remove_listener("dialog", site._on_dialog)
+        page.once("dialog", lambda d: (asked.append(d.type), d.dismiss()))
+        page.evaluate("() => { window.__same = true; setTimeout(() => location.reload(), 0); }")
+        if not asked:
+            page.wait_for_timeout(700)
+        stayed = page.evaluate("() => window.__same === true")
+        assert asked in ([], ["beforeunload"]) and stayed == bool(asked), "another dialog"
+        page.on("dialog", site._on_dialog)
+        return bool(asked)
+
+    with site.page() as page:
+        open_watched(page, site)
+        page.select_option("#networkSelect", "testnet4")
+        assert not warns(page), "before a bill"
+        make(page)
+        assert not warns(page), "ordinary SegWit bill"
+        page.check(TICK)
+        make(page)
+        assert warns(page) and reload_asks(page), "no question before leaving"
+        page.click(".new-btn")
+        page.click(CANCEL)
+        assert warns(page), "gone after Cancel"
+        with page.expect_download():
+            page.click(BACKUP_KEY)
+        assert not warns(page) and not reload_asks(page), "asked after the download"
+    for prepare in (lambda page: page.uncheck(TICK), lambda page: page.click("#optTaproot")):
+        with site.page() as page:
+            unsaved_bill(page, site)
+            prepare(page)
+            assert warns(page), "the bill on the page is still unsaved"
+            page.click(".new-btn")
+            page.click(GO_ON)
+            page.wait_for_function("() => window.__bills.length === 2")
+            assert not warns(page) and not reload_asks(page), "asked for another kind of bill"
+
+
+def test_backup_key_question_by_keyboard(site):
+    with site.page() as page:
+        unsaved_bill(page, site)
+        for button in ASKERS:
+            before = snapshot(page)
+            page.focus(button)
+            page.keyboard.press("Enter")
+            assert_asked(page, button)
+            page.wait_for_selector(f"{GO_ON}:not([disabled])")
+            page.keyboard.press("Tab")
+            assert focused(page, CANCEL)
+            assert page.evaluate("() => getComputedStyle(document.activeElement).outlineStyle") == "solid", \
+                "the focus cannot be seen"
+            page.keyboard.press("Tab")
+            assert focused(page, GO_ON)
+            page.keyboard.press("Shift+Tab")
+            page.keyboard.press("Enter")
+            assert not page.is_visible(QUESTION) and focused(page, button)
+            assert_unchanged(page, before)
+        page.keyboard.press("Enter")  # still on Generate Another
+        page.wait_for_selector(f"{GO_ON}:not([disabled])")
+        page.keyboard.press("Tab")
+        page.keyboard.press("Tab")
+        page.keyboard.press("Enter")
+        page.wait_for_function("() => window.__bills.length === 2")
+        assert focused(page, ".new-btn"), "the focus did not go back"
 
 
 PICTURE = "**/assets/bill_template.png"
@@ -1749,6 +2121,17 @@ TESTS = [
     test_backup_key_bill_follows_the_choices_at_the_click,
     test_backup_key_bill_and_its_file,
     test_texts_on_every_kind_of_bill,
+    test_unsaved_backup_key_is_asked_about_first,
+    test_going_on_without_the_backup_key_makes_one_bill,
+    test_after_a_download_from_the_question,
+    test_no_question_after_a_download_under_the_bill,
+    test_download_that_fails_does_not_count,
+    test_failed_new_bill_keeps_the_old_one_and_its_question,
+    test_held_enter_does_not_run_through_the_question,
+    test_recovery_link_of_the_note_keeps_the_bill,
+    test_no_question_for_other_kinds,
+    test_leave_question_only_while_the_backup_key_is_unsaved,
+    test_backup_key_question_by_keyboard,
     test_early_click_waits_for_the_picture,
     test_double_click_makes_one_wallet,
     test_choices_changed_during_the_wait,
