@@ -451,13 +451,6 @@
                 Verify this matches the address on your paper wallet bill.
             </p>
 
-            <div class="hidden" id="balanceInfo">
-                <div class="info-box balance">
-                    <div class="info-label">Balance</div>
-                    <div class="info-value" id="balanceDisplay"></div>
-                </div>
-            </div>
-
             <div class="action-bar">
                 <button class="btn btn-primary" id="btnCheckBalance" onclick="checkBalance()">
                     Check Balance
@@ -496,6 +489,11 @@
                     <div style="margin-top: 0.4rem;">Check that it matches the address on your bill.
                         If it does not, press "Start Over".</div>
                 </div>
+            </div>
+
+            <div class="info-box balance" id="balanceInfo">
+                <div class="info-label">Balance</div>
+                <div class="info-value" id="balanceDisplay"></div>
             </div>
 
             <div class="form-group">
@@ -1056,7 +1054,6 @@
                 state.inputScriptpubkey = BitcoinCrypto._addressToScriptpubkey(address);
 
                 document.getElementById('derivedAddress').textContent = address;
-                document.getElementById('balanceInfo').classList.add('hidden');
                 document.getElementById('linkProblem').classList.add('hidden');
                 hideError();
 
@@ -1117,8 +1114,7 @@
             state.nInputs = data.count;
 
             document.getElementById('balanceDisplay').replaceChildren(
-                amountParts(data.total_sat, `\u2014 ${data.count} UTXO(s)`));
-            document.getElementById('balanceInfo').classList.remove('hidden');
+                amountParts(state.totalSat, ...(state.nInputs > 1 ? [`from ${state.nInputs} payments`] : [])));
 
             // The second address was not shown for checking before this step
             document.getElementById('foundAddress').textContent = state.address;
@@ -1141,7 +1137,6 @@
                     (state.addressType === 'segwit_backup' && chosenByHand
                         ? ' If your bill has no backup key, press "Start Over" and choose "SegWit" instead.'
                         : ''));
-                document.getElementById('balanceInfo').classList.add('hidden');
                 if (state.addressType === 'segwit' && !fromLink) offerOtherAddress();
             });
         }
