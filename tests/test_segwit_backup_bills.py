@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+import unittest.mock
 
 import pypdfium2
 from PIL import Image, ImageEnhance, ImageFilter
@@ -784,12 +785,16 @@ def test_script_for_real_testnet4_coins(meet):
     """A rehearsal of test_segwit_backup_bills_testnet4.py with the coins on the regtest node."""
     person = meet("testnet4")
     lines = []
+    # The script's own class, so that the steps must work with it; only the answers are the node's.
+    explorer = by_hand.LiveExplorer(relay=True)
+    explorer.answer = LaggingExplorer().answer
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
         key, address = funding_coins(folder, 500_000)
         (folder / "bills").mkdir()
-        good = by_hand.run(person.context.browser, person.base, LaggingExplorer(), key, address,
-                           folder / "bills", say=lines.append)
+        with unittest.mock.patch.object(by_hand, "urlopen", side_effect=AssertionError("a real request")):
+            good = by_hand.run(person.context.browser, person.base, explorer, key, address,
+                               folder / "bills", say=lines.append)
         assert good, "\n".join(lines)
         kept = [p for p in (folder / "bills").rglob("*") if p.is_file()]
         assert all(p.stat().st_mode & 0o077 == 0 for p in kept), "others can read a saved key"
