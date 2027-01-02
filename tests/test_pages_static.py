@@ -379,8 +379,6 @@ def assert_amount_in_one_piece(page, selector, sats, more=""):
 
 
 def test_amounts_break_only_before_the_bracket(site):
-    coin = [0]
-
     def sweep_page(page):
         page.goto("about:blank")
         page.goto(f"{site.base}/sweep.html#wif={WIF_1}&network=mainnet&type=segwit")
@@ -393,20 +391,18 @@ def test_amounts_break_only_before_the_bracket(site):
         page.select_option("#networkSelect", "mainnet")
         return "#btnRecover"
 
-    for open_page, coin[0] in itertools.product((sweep_page, recover_page), (1_234_567, 2_099_999_912_345_678)):
+    for open_page, coins in itertools.product(
+            (sweep_page, recover_page), ((1_234_567,), (2_099_999_912_000_000, 300_000, 45_678))):
         with site.page() as page:
             page.set_viewport_size({"width": 360, "height": 800})
             page.route("**/api/address/*/utxo", lambda route: route.fulfill(
-                json=[{"txid": UTXO_TXID, "vout": 0, "value": coin[0]}]))
+                json=[{"txid": UTXO_TXID, "vout": n, "value": sats} for n, sats in enumerate(coins)]))
             button = open_page(page)
             page.click("#btnDerive")
             page.click("#btnCheckBalance")
             page.wait_for_selector("#cardStep3:not(.hidden)")
             page.wait_for_function("rate => document.getElementById('feeRate').value === rate", arg=str(FEE_RATE))
-            # Step 3 hides the step with the balance as soon as there is one, so show it again to measure it.
-            page.evaluate("() => showCard('cardStep2')")
-            assert_amount_in_one_piece(page, "#balanceDisplay", coin[0], "\u2014 1 UTXO(s)")
-            page.evaluate("() => showCard('cardStep3')")
+            assert_amount_in_one_piece(page, "#balanceDisplay", sum(coins), f"from {len(coins)} payments" if coins[1:] else "")
 
             # An equal amount is not written again: a screen reader would say it again.
             page.evaluate("""() => {
@@ -417,7 +413,7 @@ def test_amounts_break_only_before_the_bracket(site):
             page.fill("#destAddress", "b")
             assert page.evaluate("() => window.__writes") == 0, "an equal amount was written again"
 
-            if coin[0] == 1_234_567:  # a problem is a sentence, and wraps like one
+            if coins == (1_234_567,):  # a problem is a sentence, and wraps like one
                 if not page.is_visible("#feeRate"):
                     page.click("#feeRateToggle")
                 page.fill("#feeRate", "20000")
@@ -436,6 +432,51 @@ def test_amounts_break_only_before_the_bracket(site):
                 label => label.textContent.startsWith('Amount')).nextSibling.id = 'sentAmount'""")
             assert_amount_in_one_piece(page, "#sentAmount", sent)
             assert not page.evaluate(LINES, "#resultBox")[1], "a row of the result is wider than the screen"
+
+
+def test_balance_is_that_of_the_coins_to_be_signed(site):
+    """Seen in step 3, for one bill after the other in the same tab"""
+    coins = []
+
+    def type_key(page, wif):
+        page.fill("#wifInput" if name == "sweep" else "#backupWifInput", wif)
+        if name == "recover":
+            page.fill("#internalPubkeyInput", "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+        page.click("#btnDerive")
+        page.wait_for_selector("#cardStep2:not(.hidden)")
+
+    def assert_balance(page, text):
+        page.wait_for_selector("#cardStep3:not(.hidden)")
+        assert page.is_visible("#balanceDisplay"), f"{name}: the balance is not to be seen"
+        assert " ".join(page.inner_text("#balanceInfo").split()).lower() == f"balance {text}", f"{name}: another balance"
+
+    for name, button in (("sweep", "#btnSweep"), ("recover", "#btnRecover")):
+        site.mempool.clear()
+        with site.page() as page:
+            page.route("**/api/address/*/utxo", lambda route: route.fulfill(
+                json=[{"txid": UTXO_TXID, "vout": n, "value": sats} for n, sats in enumerate(coins)]))
+            page.goto(f"{site.base}/{name}.html")
+            coins[:] = [100_000, 20_000, 3_456]
+            type_key(page, WIF_1)
+            page.click("#btnCheckBalance")
+            assert_balance(page, "123,456 sats (0.00123456 btc) from 3 payments")
+
+            page.click("#cardStep3 button:has-text('Start Over')")
+            coins.clear()
+            type_key(page, WIF_2)
+            page.click("#btnCheckBalance")
+            page.wait_for_selector("#errorBox:not(.hidden)")
+            assert not page.is_visible("#balanceDisplay"), f"{name}: a balance without coins"
+            coins[:] = [70_000]
+            page.click("#btnCheckBalance")
+            assert_balance(page, "70,000 sats (0.00070000 btc)")
+
+            finish(page, button)
+            inputs, outputs = parse_tx(site.broadcasts()[0])
+            fee = page.evaluate("""() => [...document.querySelectorAll('#resultBox .info-label')]
+                .find(label => label.textContent === 'Fee').nextSibling.textContent""")
+            assert inputs == [(UTXO_TXID, 0)], f"{name}: other coins were signed"
+            assert sum(sats for sats, _script in outputs) + int(fee.split()[0]) == 70_000, f"{name}: another sum"
 
 
 def recover(site, page):
@@ -1063,6 +1104,7 @@ def test_second_address_without_coins_changes_nothing(site):
         page.click("#btnOtherAddress")
         page.wait_for_selector("#cardStep3:not(.hidden)")
         assert page.is_visible("#foundNote") and page.inner_text("#foundAddress").strip() == bill["address"]
+        assert page.inner_text("#balanceDisplay").startswith("100,000 sats") and page.is_visible("#balanceDisplay")
         finish(page, "#btnSweep")
         assert_backup_key_spend(site, page, bill, "bill", ADDRESS_1, tip)
 
@@ -2512,7 +2554,68 @@ def test_taproot_address_keeps_a_margin_on_the_bill(site):
                 f"margins of {left - 348:.1f} and {348 + band - left - width:.1f} px"
 
 
+def test_fee_and_tip_controls_are_big_enough_for_a_thumb(site):
+    """At 360 px, with three-digit rates that arrive late: 44 px to press, 8 px apart, and nothing moves."""
+    controls = {"sweep.html": "#feeRateToggle, #tipToggle, #feeRate, #tipSats, .fee-presets button",
+                "recover.html": "#feeRate, .fee-presets button"}
+    boxes = """selector => [...document.querySelectorAll(selector)].map(e => {
+        const r = e.getBoundingClientRect();
+        return [r.left, r.top + scrollY, r.width, r.height]; })"""
+    for name, selector in controls.items():
+        with site.page() as page:
+            page.set_viewport_size({"width": 360, "height": 800})
+            if name == "recover.html":
+                details, _link = generate(page, site.base, "taproot", backup=True)
+            held = []
+            page.route("**/api/v1/fees/recommended", lambda route: held.append(route))
+            if name == "sweep.html":
+                page.goto(f"{site.base}/{name}#wif={WIF_1}&network=mainnet&type=segwit")
+                site.funded.add(ADDRESS_1)
+            else:
+                page.goto(f"{site.base}/{name}")
+                page.fill("#backupWifInput", details["Backup Private Key (WIF)"])
+                page.fill("#internalPubkeyInput", details["Internal Public Key"])
+                site.funded.add(details["Address"])
+            page.click("#btnDerive")
+            page.click("#btnCheckBalance")
+            page.wait_for_selector("#cardStep3:not(.hidden)")
+            if name == "sweep.html":
+                page.click("#feeRateToggle")
+                page.click("#tipToggle")
+            wait_until_held(page, held)
+            before = page.evaluate(boxes, selector)
+            held[0].fulfill(json={"fastestFee": 999, "halfHourFee": 456, "hourFee": 123})
+            page.wait_for_function("() => document.getElementById('feeRate').value === '123'")
+            page.wait_for_timeout(300)  # past the transition
+            after = page.evaluate(boxes, selector)
+            assert after == before, f"{name}: moved when the rates arrived: {before} {after}"
+            for left, top, width, height in after:
+                assert width >= 44 and height >= 44, f"{name}: {width:.0f} x {height:.0f} px to press"
+                assert left >= 0 and left + width <= 360, f"{name}: off the screen"
+            assert page.evaluate("() => document.documentElement.scrollWidth") <= 360, f"{name}: overflows"
+            buttons = page.evaluate(boxes, ".fee-presets button")
+            for a, b in itertools.combinations(buttons, 2):
+                gap = max(b[0] - a[0] - a[2], a[0] - b[0] - b[2], b[1] - a[1] - a[3], a[1] - b[1] - b[3])
+                assert gap >= 7.9, f"{name}: buttons {gap:.1f} px apart"
+            broken = page.evaluate("""() => [...document.querySelectorAll('.fee-presets button')].filter(button => {
+                const texts = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+                for (let text; (text = texts.nextNode());) {
+                    if (!text.textContent.trim()) continue;
+                    const range = document.createRange();
+                    range.selectNodeContents(text);
+                    if (range.getClientRects().length > 1) return true;
+                }
+                return button.scrollWidth > button.clientWidth;
+            }).map(button => button.textContent.trim())""")
+            assert not broken, f"{name}: labels on two lines or cut: {broken}"
+            if name == "sweep.html":  # closed, a long summary stands beside the name
+                page.click("#feeRateToggle")
+                title = page.eval_on_selector("#feeRateToggle h3", "e => e.getBoundingClientRect().height")
+                assert title < 30, f"{name}: \"Fee Rate\" breaks"
+
+
 TESTS = [
+    test_fee_and_tip_controls_are_big_enough_for_a_thumb,
     test_top_links_do_not_move_and_show_the_faucet_only_with_the_server,
     test_filled_buttons_have_readable_text,
     test_taproot_address_keeps_a_margin_on_the_bill,
@@ -2524,6 +2627,7 @@ TESTS = [
     test_testnet4_bill_uses_testnet4_tip_address,
     test_empty_bill_reports_zero_balance,
     test_amounts_break_only_before_the_bracket,
+    test_balance_is_that_of_the_coins_to_be_signed,
     test_recover_with_backup_key,
     test_hostile_txid_is_shown_as_text,
     test_segwit_backup_holds_the_key_of_the_bill,

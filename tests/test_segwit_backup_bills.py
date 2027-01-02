@@ -101,6 +101,7 @@ def all_spends(meet, way, turn, network="regtest", spends=SPENDS):
         _kind, _count, fee, tip = spends[(number + turn) % len(spends)]
         fund(bill, *(COIN + 1000 * n for n in range(count)))
         open_coins(person, bill, way)
+        assert person.page.is_visible("#balanceDisplay"), "no balance to be seen"
         shown = sats(person.page.text_content("#balanceDisplay"))
         assert shown == sum(coins_at(bill.output_script).values()), "another balance"
         if number == 0:

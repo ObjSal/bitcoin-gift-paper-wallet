@@ -139,6 +139,7 @@
 
         .fee-row input {
             width: 120px !important;
+            min-height: 44px;
             flex-shrink: 0;
         }
 
@@ -157,6 +158,7 @@
 
         .fee-btn {
             flex: 1;
+            min-height: 44px;
             padding: 0.4rem 0.5rem;
             border: 1px solid rgba(255,255,255,0.15);
             border-radius: 8px;
@@ -369,6 +371,11 @@
 
         .security-notice strong { color: var(--danger); }
 
+        /* One below the other on a phone: three side by side break "sat/vB" */
+        @media (max-width: 480px) {
+            .fee-presets { flex-direction: column; }
+        }
+
         @media (max-width: 600px) {
             .container { padding: 1rem; }
             header h1 { font-size: 1.5rem; }
@@ -475,13 +482,6 @@
                 This should match the original Taproot address that was funded.
             </p>
 
-            <div class="hidden" id="balanceInfo">
-                <div class="info-box balance">
-                    <div class="info-label">Balance</div>
-                    <div class="info-value" id="balanceDisplay"></div>
-                </div>
-            </div>
-
             <div class="action-bar">
                 <button class="btn btn-primary" id="btnCheckBalance" onclick="checkBalance()">
                     Check Balance
@@ -497,6 +497,11 @@
         <!-- Step 3: Recover to destination -->
         <div class="card hidden" id="cardStep3">
             <h2>Step 3: Recover to Destination</h2>
+
+            <div class="info-box balance" id="balanceInfo">
+                <div class="info-label">Balance</div>
+                <div class="info-value" id="balanceDisplay"></div>
+            </div>
 
             <div class="form-group">
                 <label>Destination Address</label>
@@ -870,7 +875,6 @@
             document.getElementById('addressNote').textContent =
                 isSegwit ? 'This should match the address on the bill.' : TAPROOT_NOTE;
             document.getElementById('scriptPathHint').classList.toggle('hidden', isSegwit);
-            document.getElementById('balanceInfo').classList.add('hidden');
             hideError();
 
             setStep(2);
@@ -950,13 +954,11 @@
 
                 if (data.count === 0) {
                     showError('No coins found at this address.');
-                    document.getElementById('balanceInfo').classList.add('hidden');
                     return;
                 }
 
                 document.getElementById('balanceDisplay').replaceChildren(
-                    amountParts(data.total_sat, `\u2014 ${data.count} UTXO(s)`));
-                document.getElementById('balanceInfo').classList.remove('hidden');
+                    amountParts(state.totalSat, ...(state.nInputs > 1 ? [`from ${state.nInputs} payments`] : [])));
 
                 setStep(3);
                 showCard('cardStep3');

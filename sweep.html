@@ -150,16 +150,21 @@
 
         .fee-presets {
             display: flex;
-            gap: 0.4rem;
+            gap: 0.5rem;
             margin-top: 0.4rem;
-            margin-bottom: 0.3rem;
+            margin-bottom: 0.5rem;
         }
 
         .fee-presets button {
             width: auto;
+            min-width: 44px;
+            min-height: 44px;
             padding: 0.3rem 0.7rem;
             font-size: 0.9rem;
         }
+
+        /* Wide enough for a rate of three digits, so nothing shifts when the rates arrive */
+        .fee-presets .fee-preset { min-width: 6rem; }
 
         .fee-btn {
             padding: 0.4rem 0.5rem;
@@ -351,6 +356,11 @@
 
         .security-notice strong { color: var(--danger); }
 
+        /* Two in a row on a phone */
+        @media (max-width: 480px) {
+            .fee-presets { display: grid; grid-template-columns: 1fr 1fr; }
+        }
+
         @media (max-width: 600px) {
             .container { padding: 1rem; }
             header h1 { font-size: 1.5rem; }
@@ -451,13 +461,6 @@
                 Verify this matches the address on your paper wallet bill.
             </p>
 
-            <div class="hidden" id="balanceInfo">
-                <div class="info-box balance">
-                    <div class="info-label">Balance</div>
-                    <div class="info-value" id="balanceDisplay"></div>
-                </div>
-            </div>
-
             <div class="action-bar">
                 <button class="btn btn-primary" id="btnCheckBalance" onclick="checkBalance()">
                     Check Balance
@@ -498,6 +501,11 @@
                 </div>
             </div>
 
+            <div class="info-box balance" id="balanceInfo">
+                <div class="info-label">Balance</div>
+                <div class="info-value" id="balanceDisplay"></div>
+            </div>
+
             <div class="form-group">
                 <label>Destination Address</label>
                 <input type="text" id="destAddress"
@@ -506,8 +514,8 @@
             </div>
 
             <div id="feeRateGroup" style="margin-top:1rem;">
-                <div style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;" id="feeRateToggle">
-                    <h3 style="margin:0;font-size:1rem;color:var(--text-secondary);">Fee Rate</h3>
+                <div style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;min-height:44px;" id="feeRateToggle">
+                    <h3 style="margin:0;white-space:nowrap;font-size:1rem;color:var(--text-secondary);">Fee Rate</h3>
                     <span id="feeRateChevron" style="font-size:0.7rem;color:var(--text-secondary);transition:transform 0.2s;transform:rotate(-90deg);">&#9660;</span>
                     <span id="feeRateSummary" style="color:var(--text-secondary);font-size:0.85rem;"></span>
                 </div>
@@ -519,13 +527,13 @@
                         <button type="button" class="fee-btn" id="refreshFees" style="font-size:0.85rem;padding:0.3rem 0.5rem;">&#x21bb;</button>
                     </div>
                     <input type="number" id="feeRate" placeholder="or enter custom sat/vB" min="1" max="1000"
-                           style="max-width:280px;padding:0.4rem 0.5rem;font-size:0.9rem;border:1px solid rgba(255,255,255,0.15);border-radius:8px;background:rgba(255,255,255,0.08);color:var(--text-primary);font-family:inherit;">
+                           style="max-width:280px;min-height:44px;padding:0.4rem 0.5rem;font-size:0.9rem;border:1px solid rgba(255,255,255,0.15);border-radius:8px;background:rgba(255,255,255,0.08);color:var(--text-primary);font-family:inherit;">
                     <div id="feeCalc" style="margin-top:0.5rem;color:var(--text-secondary);font-size:0.85rem;"></div>
                 </div>
             </div>
 
             <div id="tipGroup" style="margin-top:1rem;">
-                <div style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;" id="tipToggle">
+                <div style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;min-height:44px;" id="tipToggle">
                     <h3 style="margin:0;font-size:1rem;color:var(--text-secondary);">Tip</h3>
                     <span id="tipChevron" style="font-size:0.7rem;color:var(--text-secondary);transition:transform 0.2s;transform:rotate(-90deg);">&#9660;</span>
                     <span id="tipSummary" aria-live="polite" style="color:var(--text-secondary);font-size:0.85rem;">No tip</span>
@@ -541,7 +549,7 @@
                         <input type="text" id="tipAddress" value="bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f" readonly
                                style="flex:1;min-width:0;padding:0.5rem 0.75rem;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:8px;color:var(--text-secondary);font-family:'Courier New',monospace;font-size:0.75rem;cursor:default;">
                         <input type="number" id="tipSats" placeholder="sats" min="0"
-                               style="width:110px;flex:0 0 110px;padding:0.5rem 0.75rem;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.15);border-radius:8px;color:var(--text-primary);font-family:'Courier New',monospace;font-size:0.9rem;">
+                               style="width:110px;flex:0 0 110px;min-height:44px;padding:0.5rem 0.75rem;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.15);border-radius:8px;color:var(--text-primary);font-family:'Courier New',monospace;font-size:0.9rem;">
                     </div>
                     <p id="tipLeftOut" class="hidden" style="color:#e8a0a0;font-size:0.85rem;margin-top:0.3rem;">A tip this small cannot be sent. You keep it.</p>
                     <p style="color:var(--text-secondary);font-size:0.75rem;margin-top:0.2rem;">Support this open-source project</p>
@@ -1056,7 +1064,6 @@
                 state.inputScriptpubkey = BitcoinCrypto._addressToScriptpubkey(address);
 
                 document.getElementById('derivedAddress').textContent = address;
-                document.getElementById('balanceInfo').classList.add('hidden');
                 document.getElementById('linkProblem').classList.add('hidden');
                 hideError();
 
@@ -1117,8 +1124,7 @@
             state.nInputs = data.count;
 
             document.getElementById('balanceDisplay').replaceChildren(
-                amountParts(data.total_sat, `\u2014 ${data.count} UTXO(s)`));
-            document.getElementById('balanceInfo').classList.remove('hidden');
+                amountParts(state.totalSat, ...(state.nInputs > 1 ? [`from ${state.nInputs} payments`] : [])));
 
             // The second address was not shown for checking before this step
             document.getElementById('foundAddress').textContent = state.address;
@@ -1141,7 +1147,6 @@
                     (state.addressType === 'segwit_backup' && chosenByHand
                         ? ' If your bill has no backup key, press "Start Over" and choose "SegWit" instead.'
                         : ''));
-                document.getElementById('balanceInfo').classList.add('hidden');
                 if (state.addressType === 'segwit' && !fromLink) offerOtherAddress();
             });
         }
