@@ -519,27 +519,51 @@ function segwitBackupRecovery(backupWif, billPubHex, network) {
 
 const jsonAnswer = data => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 
+// A higher recommended rate is used only after the user's yes: one wrong answer of the fee service
+// must not turn a gift into a fee. A rate that the user gives has no limit.
+const MAX_RECOMMENDED_FEE_RATE = 200; // sat/vB
+
+const isFeeRate = rate => Number.isFinite(rate) && rate > 0;
+
+// Refuses a wrong destination or fee rate, before anything is requested or signed.
+// No text repeats the destination: somebody could have swapped it and the key.
+function checkPayment({ destination, fee_rate }, network) {
+    const expectedHrp = BitcoinCrypto._networkHrp(network);
+    let hrp;
+    try {
+        BitcoinCrypto.dustLimit(destination);
+        hrp = BitcoinCrypto.bech32Decode(destination).hrp;
+    } catch (_) {
+        throw new Error('The destination is not a valid address of a supported kind (bc1q..., bc1p...).');
+    }
+    if (hrp !== expectedHrp) {
+        const other = ['mainnet', 'testnet4', 'regtest'].find(n => BitcoinCrypto._networkHrp(n) === hrp);
+        throw new Error(`The destination is an address of ${other ? `${other} ("${hrp}1...")` : 'an unknown network'}, ` +
+            `but the network of this payment is ${network} ("${expectedHrp}1..."). Nothing was sent.`);
+    }
+    if (fee_rate != null && !isFeeRate(fee_rate)) {
+        throw new Error('fee_rate must be a number above 0, in sat/vB. Leave it out to use the recommended rate. ' +
+            'Nothing was sent.');
+    }
+}
+
 // Decides the amounts, signs, broadcasts and returns the tool's answer. Nodes refuse a transaction
 // with an output below dustLimit: such a tip is left out, and such a rest is an error before signing.
-//   args:     the tool's arguments (destination, fee_rate, tip_percent, tip_sats)
+//   args:     the tool's arguments (destination, fee_rate, tip_percent, tip_sats), after checkPayment
 //   vsizeFor: (number of coins, addresses paid) -> vB
 //   sign:     (utxos, destination, amount, extra outputs) -> transaction in hex
 async function payOut({ args, network, utxos, address, addressType, vsizeFor, sign }) {
     const destination = args.destination;
     const totalSat = utxos.reduce((sum, u) => sum + u.value_sat, 0);
+    const smallestSat = BitcoinCrypto.dustLimit(destination);
 
-    let smallestSat;
-    try {
-        smallestSat = BitcoinCrypto.dustLimit(destination);
-    } catch (_) {
-        // Without its text: somebody could have swapped the destination and the key.
-        throw new Error('The destination is not a valid address of a supported kind (bc1q..., bc1p...).');
-    }
-
-    let feeRate = args.fee_rate;
-    if (!feeRate) {
-        const fees = await fetchFeeRates(network);
-        feeRate = fees.halfHourFee;
+    const isRecommended = args.fee_rate == null;
+    const feeRate = isRecommended
+        ? (await fetchFeeRates(network).catch(() => null))?.halfHourFee
+        : args.fee_rate;
+    if (!isFeeRate(feeRate)) {
+        throw new Error('No usable recommended fee rate was received. Nothing was sent. ' +
+            'Ask the user for a fee rate and call again with fee_rate (sat/vB).');
     }
 
     // tip_sats overrides tip_percent
@@ -557,6 +581,19 @@ async function payOut({ args, network, utxos, address, addressType, vsizeFor, si
     const feeFor  = paid => Math.ceil(vsizeFor(utxos.length, paid) * feeRate);
     const feeSat  = feeFor(tipSat > 0 ? [destination, tipAddr] : [destination]);
     const sendSat = totalSat - feeSat - tipSat;
+
+    if (isRecommended && feeRate > MAX_RECOMMENDED_FEE_RATE) {
+        return jsonAnswer({
+            error: 'The recommended fee rate is unusually high',
+            balance_sats: totalSat,
+            estimated_fee_sats: feeSat,
+            recommended_fee_rate: feeRate,
+            fee_rate_limit: MAX_RECOMMENDED_FEE_RATE,
+            note: `Nothing was sent. The recommended rate is ${feeRate} sat/vB, above the limit of ` +
+                `${MAX_RECOMMENDED_FEE_RATE} sat/vB for a rate that the user did not choose. The fee would be about ` +
+                `${feeSat} of ${totalSat} sats. Ask the user. If they accept it, call again with fee_rate.`,
+        });
+    }
 
     if (!(sendSat >= smallestSat)) {
         const lowerTipHelps = tipSat > 0 && totalSat - feeFor([destination]) >= smallestSat;
@@ -737,11 +774,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
                     },
                     destination: {
                         type: 'string',
-                        description: 'Destination Bitcoin address to send funds to.',
+                        description: 'Destination Bitcoin address to send funds to. It must belong to the chosen network.',
                     },
                     fee_rate: {
                         type: 'number',
-                        description: 'Fee rate in sat/vB. If omitted, uses the "half hour" recommended fee.',
+                        description:
+                            'Fee rate in sat/vB, above 0. If omitted, uses the "half hour" recommended fee. If that is above ' +
+                            `${MAX_RECOMMENDED_FEE_RATE} sat/vB, nothing is sent: ask the user, and give the rate here only if they accept it.`,
                     },
                     tip_percent: {
                         type: 'number',
@@ -793,11 +832,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
                     },
                     destination: {
                         type: 'string',
-                        description: 'Destination Bitcoin address to send recovered funds to.',
+                        description: 'Destination Bitcoin address to send recovered funds to. It must belong to the chosen network.',
                     },
                     fee_rate: {
                         type: 'number',
-                        description: 'Fee rate in sat/vB. If omitted, uses the "half hour" recommended fee.',
+                        description:
+                            'Fee rate in sat/vB, above 0. If omitted, uses the "half hour" recommended fee. If that is above ' +
+                            `${MAX_RECOMMENDED_FEE_RATE} sat/vB, nothing is sent: ask the user, and give the rate here only if they accept it.`,
                     },
                     tip_percent: {
                         type: 'number',
@@ -1055,6 +1096,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === 'sweep_wallet') {
         const wifStr  = args.wif;
         const network = args.network ?? 'mainnet';
+        checkPayment(args, network);
 
         // Decode WIF to get raw private key
         const decoded = BitcoinCrypto.wifToPrivateKey(wifStr);
@@ -1140,6 +1182,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const internalPubHex = args.internal_pubkey_hex;
         const billPubHex     = args.bill_public_key_hex;
         const network        = args.network ?? 'mainnet';
+        checkPayment(args, network);
 
         // These texts never repeat a value: it can be a key in the wrong place.
         if (!internalPubHex === !billPubHex) {
