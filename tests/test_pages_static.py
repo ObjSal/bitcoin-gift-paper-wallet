@@ -2512,7 +2512,68 @@ def test_taproot_address_keeps_a_margin_on_the_bill(site):
                 f"margins of {left - 348:.1f} and {348 + band - left - width:.1f} px"
 
 
+def test_fee_and_tip_controls_are_big_enough_for_a_thumb(site):
+    """At 360 px, with three-digit rates that arrive late: 44 px to press, 8 px apart, and nothing moves."""
+    controls = {"sweep.html": "#feeRateToggle, #tipToggle, #feeRate, #tipSats, .fee-presets button",
+                "recover.html": "#feeRate, .fee-presets button"}
+    boxes = """selector => [...document.querySelectorAll(selector)].map(e => {
+        const r = e.getBoundingClientRect();
+        return [r.left, r.top + scrollY, r.width, r.height]; })"""
+    for name, selector in controls.items():
+        with site.page() as page:
+            page.set_viewport_size({"width": 360, "height": 800})
+            if name == "recover.html":
+                details, _link = generate(page, site.base, "taproot", backup=True)
+            held = []
+            page.route("**/api/v1/fees/recommended", lambda route: held.append(route))
+            if name == "sweep.html":
+                page.goto(f"{site.base}/{name}#wif={WIF_1}&network=mainnet&type=segwit")
+                site.funded.add(ADDRESS_1)
+            else:
+                page.goto(f"{site.base}/{name}")
+                page.fill("#backupWifInput", details["Backup Private Key (WIF)"])
+                page.fill("#internalPubkeyInput", details["Internal Public Key"])
+                site.funded.add(details["Address"])
+            page.click("#btnDerive")
+            page.click("#btnCheckBalance")
+            page.wait_for_selector("#cardStep3:not(.hidden)")
+            if name == "sweep.html":
+                page.click("#feeRateToggle")
+                page.click("#tipToggle")
+            wait_until_held(page, held)
+            before = page.evaluate(boxes, selector)
+            held[0].fulfill(json={"fastestFee": 999, "halfHourFee": 456, "hourFee": 123})
+            page.wait_for_function("() => document.getElementById('feeRate').value === '123'")
+            page.wait_for_timeout(300)  # past the transition
+            after = page.evaluate(boxes, selector)
+            assert after == before, f"{name}: moved when the rates arrived: {before} {after}"
+            for left, top, width, height in after:
+                assert width >= 44 and height >= 44, f"{name}: {width:.0f} x {height:.0f} px to press"
+                assert left >= 0 and left + width <= 360, f"{name}: off the screen"
+            assert page.evaluate("() => document.documentElement.scrollWidth") <= 360, f"{name}: overflows"
+            buttons = page.evaluate(boxes, ".fee-presets button")
+            for a, b in itertools.combinations(buttons, 2):
+                gap = max(b[0] - a[0] - a[2], a[0] - b[0] - b[2], b[1] - a[1] - a[3], a[1] - b[1] - b[3])
+                assert gap >= 7.9, f"{name}: buttons {gap:.1f} px apart"
+            broken = page.evaluate("""() => [...document.querySelectorAll('.fee-presets button')].filter(button => {
+                const texts = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+                for (let text; (text = texts.nextNode());) {
+                    if (!text.textContent.trim()) continue;
+                    const range = document.createRange();
+                    range.selectNodeContents(text);
+                    if (range.getClientRects().length > 1) return true;
+                }
+                return button.scrollWidth > button.clientWidth;
+            }).map(button => button.textContent.trim())""")
+            assert not broken, f"{name}: labels on two lines or cut: {broken}"
+            if name == "sweep.html":  # closed, a long summary stands beside the name
+                page.click("#feeRateToggle")
+                title = page.eval_on_selector("#feeRateToggle h3", "e => e.getBoundingClientRect().height")
+                assert title < 30, f"{name}: \"Fee Rate\" breaks"
+
+
 TESTS = [
+    test_fee_and_tip_controls_are_big_enough_for_a_thumb,
     test_top_links_do_not_move_and_show_the_faucet_only_with_the_server,
     test_filled_buttons_have_readable_text,
     test_taproot_address_keeps_a_margin_on_the_bill,

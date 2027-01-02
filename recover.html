@@ -139,6 +139,7 @@
 
         .fee-row input {
             width: 120px !important;
+            min-height: 44px;
             flex-shrink: 0;
         }
 
@@ -157,6 +158,7 @@
 
         .fee-btn {
             flex: 1;
+            min-height: 44px;
             padding: 0.4rem 0.5rem;
             border: 1px solid rgba(255,255,255,0.15);
             border-radius: 8px;
@@ -368,6 +370,11 @@
         }
 
         .security-notice strong { color: var(--danger); }
+
+        /* One below the other on a phone: three side by side break "sat/vB" */
+        @media (max-width: 480px) {
+            .fee-presets { flex-direction: column; }
+        }
 
         @media (max-width: 600px) {
             .container { padding: 1rem; }
