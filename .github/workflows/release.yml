@@ -1,12 +1,14 @@
-# Makes a draft release of the Claude Desktop tool when main gets a new version in mcp/manifest.json.
-# The draft is not public. Once the owner approved it, release-publish.yml publishes it.
-name: Release draft
+# Builds, tests and publishes the Claude Desktop tool when main gets a new version in mcp/manifest.json.
+# So merging a new version IS publishing it: a Claude session does that only after the owner said yes to this
+# version (CLAUDE.md). GitHub cannot check that: whoever can merge to main can publish.
+name: Release
 
 on:
   push:
     branches: [main]
     paths: [mcp/manifest.json, "mcp/release-notes/**"]
-  # The same build and tests, without a draft, when a pull request changes how the bundle is made.
+  # The same build and tests, without a release, for a pull request with a new version or a change of how the
+  # bundle is made. Its bundle can be downloaded from the run and tried before the merge.
   pull_request:
     branches: [main]
     paths:
@@ -19,7 +21,7 @@ on:
       - mcp/package.json
       - mcp/package-lock.json
       - .github/workflows/release.yml
-  workflow_dispatch:
+  workflow_dispatch: # on main, to try again after a failure
 
 permissions:
   contents: read
@@ -128,8 +130,8 @@ jobs:
         run: node tests/test_mcp_e2e.js
 
   # The only job that may write. It runs no code of the repository or of a package.
-  draft:
-    name: Draft release
+  publish:
+    name: Publish the release
     needs: [build, test]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -148,7 +150,7 @@ jobs:
           name: bundle
           path: ${{ runner.temp }}/bundle
 
-      - name: Make the draft
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -156,22 +158,33 @@ jobs:
           SHA256: ${{ needs.test.outputs.sha256 }}
         run: |
           tag="v$VERSION"
-          file="$RUNNER_TEMP/bundle/bitcoin-gift-wallet-$tag.mcpb"
+          name="bitcoin-gift-wallet-$tag.mcpb"
+          file="$RUNNER_TEMP/bundle/$name"
           echo "$SHA256  $file" | sha256sum -c -
+          find_release() {
+            gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\")"
+          }
 
-          # An existing release is never changed, whether published or a draft.
-          releases="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | "\(.tag_name) \(.html_url)"')"
-          if grep "^$tag " <<< "$releases"; then
-            echo "::notice::A release or a draft $tag exists already. Nothing was changed."
-            exit 0
+          # An existing release is never changed.
+          release="$(find_release)"
+          if [ -n "$release" ]; then
+            if [ "$(jq -s 'any(.draft)' <<< "$release")" = false ]; then
+              echo "::notice::$tag is published already. Nothing was changed."
+              exit 0
+            fi
+            echo "::error::There is a draft $tag, maybe from a run that failed. Delete it, then start this workflow again."
+            exit 1
           fi
 
+          # A draft first: it becomes public only if GitHub holds exactly the tested file, and nothing beside it.
           gh release create "$tag" "$file" --draft --target "$GITHUB_SHA" \
             --title "Bitcoin Gift Wallet $tag" --notes-file "mcp/release-notes/$VERSION.md"
+          release="$(find_release)"
+          test "$(jq -s length <<< "$release")" = 1 || { echo "::error::There is not exactly one release $tag"; exit 1; }
+          test "$(jq -r '[.assets[] | "\(.name) \(.digest)"] | join(",")' <<< "$release")" = "$name sha256:$SHA256" ||
+            { echo "::error::The draft does not hold the tested file"; exit 1; }
 
-          release="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\")")"
-          test "$(jq -r '.draft' <<< "$release")" = true
-          test "$(jq -r '.assets[0].digest' <<< "$release")" = "sha256:$SHA256"
-          url="$(jq -r '.html_url' <<< "$release")"
-          echo "::notice::Draft $tag waits for the owner's approval: $url"
-          echo "Draft $tag waits for the owner's approval: $url" >> "$GITHUB_STEP_SUMMARY"
+          url="$(gh api -X PATCH "repos/$GH_REPO/releases/$(jq -r .id <<< "$release")" \
+            -F draft=false -f make_latest=true --jq .html_url)"
+          echo "::notice::Published: $url"
+          echo "Published: $url" >> "$GITHUB_STEP_SUMMARY"
