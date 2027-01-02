@@ -2126,6 +2126,16 @@ function _sweepVsize(witnessSize, nInputs, outputAddresses) {
 }
 
 /**
+ * Smallest amount in sats that nodes relay to this address; less is "dust". As Bitcoin Core computes
+ * it: 3 sat/vB for the output and for an input that spends it later, whose witness counts a quarter.
+ */
+function dustLimit(address) {
+    const outputSize = 8 + 1 + _addressToScriptpubkey(address).length;
+    const inputSize = 32 + 4 + 1 + Math.floor(107 / 4) + 4;
+    return 3 * (outputSize + inputSize);
+}
+
+/**
  * Largest possible vsize of a sweep of a SegWit bill with a backup key, for the fee.
  * withBackupKey: false for the bill's key, true for the backup key
  * outputAddresses: as for _sweepVsize
@@ -2355,6 +2365,7 @@ const BitcoinCrypto = {
     buildSignedTaprootSweepTx,
     buildSignedTaprootScriptpathSweepTx,
     taprootRecoveryVsize,
+    dustLimit,
 
     // Internal
     _compactSize,

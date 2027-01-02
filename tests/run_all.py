@@ -38,12 +38,14 @@ SUITES = {
     "pages": ("test_pages_static.py", "playwright"),
     "rescue": ("test_broken_bill_rescue.py", "bitcoind playwright PIL node"),
     "segwit-backup": ("test_segwit_backup_key.py", "bitcoind node"),
+    "segwit-bills": ("test_segwit_backup_bills.py", "bitcoind playwright PIL pypdfium2 node"),
     # These share the port of the node, so they run one after another.
     "spending": ("test_regtest_spending.py", "bitcoind port"),
     "ui": ("test_ui_playwright.py", "bitcoind port playwright"),
     "mcp-e2e": ("test_mcp_e2e.js", "bitcoind port node npm-packages"),
 }
 ELSEWHERE = {
+    "test_segwit_backup_bills_testnet4.py": "needs testnet4 coins; run it by hand",
     "test_mcp_windows_open.js": "Windows only; GitHub runs it on every pull request",
     "test_ui_playwright_testnet4.py": "needs a funded testnet4 key; run it by hand",
 }
@@ -116,9 +118,9 @@ def main():
     if args.list:
         for name in names:
             reason = missing(SUITES[name][1])
-            print(f"  {name:<13} {SUITES[name][0]:<30} {'SKIP: ' + reason if reason else 'runs'}")
+            print(f"  {name:<13} {SUITES[name][0]:<37} {'SKIP: ' + reason if reason else 'runs'}")
         for file, reason in ELSEWHERE.items():
-            print(f"  {'-':<13} {file:<30} not here: {reason}")
+            print(f"  {'-':<13} {file:<37} not here: {reason}")
         return 0
 
     LOGS.mkdir(exist_ok=True)

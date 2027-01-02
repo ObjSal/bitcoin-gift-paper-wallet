@@ -139,6 +139,9 @@ jobs:
       - name: SegWit bill with a separate backup key (regtest)
         run: python3 tests/test_segwit_backup_key.py
 
+      - name: The same bills in the browser, from picture and paper to the block (regtest)
+        run: python3 tests/test_segwit_backup_bills.py
+
       - name: Playwright UI tests (regtest)
         run: python3 tests/test_ui_playwright.py
 

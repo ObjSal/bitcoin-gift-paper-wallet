@@ -194,10 +194,14 @@ def extract_result_data(page):
     fee_text = data.get("Fee", "")
     fee_sat = int(fee_text.split(" sats")[0].replace(",", ""))
 
+    tip_text = data.get("Tip", "0 sats")   # the page has this row only with a tip
+    tip_sat = int(tip_text.split(" sats")[0].replace(",", ""))
+
     return {
         "txid": data.get("Transaction ID", ""),
         "amount_sat": amount_sat,
         "fee_sat": fee_sat,
+        "tip_sat": tip_sat,
         "dest_address": data.get("Destination", ""),
     }
 
@@ -297,7 +301,7 @@ def sweep_testnet4(page, base_url, wif, expected_source, dest_addr,
     Args:
         addr_type: "segwit", "taproot", or "taproot_tweaked" — radio button value
 
-    Returns dict with txid, amount_sat, fee_sat, dest_address.
+    Returns dict with txid, amount_sat, fee_sat, tip_sat, dest_address.
     """
     page.goto(f"{base_url}/sweep.html")
     page.wait_for_load_state("networkidle")
@@ -328,6 +332,9 @@ def sweep_testnet4(page, base_url, wif, expected_source, dest_addr,
     # Expand the collapsible fee rate section before filling
     page.click("#feeRateToggle")
     page.fill("#feeRate", "2")
+    # No tip: the test coins go back to their owner
+    page.click("#tipToggle")
+    page.click('.tip-preset[data-pct="0"]')
 
     page.click("#btnSweep")
     page.wait_for_selector("#cardResult:not(.hidden)", timeout=ACTION_TIMEOUT)
@@ -341,6 +348,7 @@ def sweep_testnet4(page, base_url, wif, expected_source, dest_addr,
 
     assert result["dest_address"] == dest_addr, \
         f"{label} destination mismatch: {result['dest_address']} != {dest_addr}"
+    assert result["tip_sat"] == 0, f"{label}: a tip of {result['tip_sat']} sats in spite of \"No Tip\""
 
     screenshot(page, f"{label}_result")
     return result
@@ -485,7 +493,7 @@ def main():
         sys.exit(1)
 
     # Pre-flight: verify the address has funds before launching browser/server
-    preflight_balance_check(funded_address)
+    funded_sats = preflight_balance_check(funded_address)
 
     try:
         from playwright.sync_api import sync_playwright
@@ -581,8 +589,8 @@ def main():
         return_fee = return_result["fee_sat"]
         total_fees = sweep_fee + return_fee
 
-        # The return amount should be sweep_amount - return_fee
-        expected_return = sweep_result["amount_sat"] - return_fee
+        # Without a tip, only the two fees are missing from the coins at the start
+        expected_return = funded_sats - total_fees
         assert return_result["amount_sat"] == expected_return, \
             (f"Fee chain mismatch: expected {expected_return}, "
              f"got {return_result['amount_sat']}")

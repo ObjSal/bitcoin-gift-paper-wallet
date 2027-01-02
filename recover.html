@@ -985,6 +985,14 @@
                 : BitcoinCrypto.taprootRecoveryVsize(n, [destAddr]);
         }
 
+        // Why an amount cannot be sent to this address, or null. Without a valid address only the sign counts.
+        function amountProblem(amountSat, destAddr) {
+            if (amountSat <= 0) return 'Insufficient funds for this fee rate';
+            let limit = 0;
+            try { limit = BitcoinCrypto.dustLimit(destAddr); } catch { /* not entered yet */ }
+            return amountSat < limit ? 'Too few coins to send after the fee' : null;
+        }
+
         function updateFeeEstimate() {
             const feeRate = getFeeRate();
             const vsize = estimateVsize();
@@ -994,7 +1002,8 @@
             document.getElementById('feeEstimate').textContent =
                 `= ${feeSat.toLocaleString()} sats (${vsize} vB)`;
 
-            if (receiveSat > 0) {
+            const problem = amountProblem(receiveSat, document.getElementById('destAddress').value.trim());
+            if (!problem) {
                 const btc = (receiveSat / 1e8).toFixed(8);
                 document.getElementById('receiveAmount').textContent =
                     `${receiveSat.toLocaleString()} sats (${btc} BTC)`;
@@ -1002,8 +1011,7 @@
                     `${feeSat.toLocaleString()} sats`;
                 document.getElementById('btnRecover').disabled = false;
             } else {
-                document.getElementById('receiveAmount').textContent =
-                    'Insufficient funds for this fee rate';
+                document.getElementById('receiveAmount').textContent = problem;
                 document.getElementById('feeAmount').textContent =
                     `${feeSat.toLocaleString()} sats`;
                 document.getElementById('btnRecover').disabled = true;
@@ -1020,6 +1028,10 @@
             try {
                 const { hrp } = BitcoinCrypto.bech32Decode(destAddr);
                 const expectedHrp = BitcoinCrypto._networkHrp(state.network);
+                if (hrp === null) {
+                    alert(`This is not a valid "${expectedHrp}1..." address. Other kinds of address cannot be used here.`);
+                    return;
+                }
                 if (hrp !== expectedHrp) {
                     const networkNames = { bc: 'mainnet', tb: 'testnet4', bcrt: 'regtest' };
                     alert(`Address prefix "${hrp}" does not match the selected network (${state.network}). ` +
@@ -1046,8 +1058,9 @@
                 const feeSat = vsize * feeRate;
                 const amountSat = state.totalSat - feeSat;
 
-                if (amountSat <= 0) {
-                    alert('Insufficient funds for this fee rate.');
+                const problem = amountProblem(amountSat, destAddr);
+                if (problem) {
+                    alert(problem + '.');
                     return;
                 }
 

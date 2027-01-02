@@ -731,22 +731,33 @@
         tipToggle.addEventListener('click', () => {
             const isOpen = tipBody.style.display !== 'none';
             tipBody.style.display = isOpen ? 'none' : '';
-            tipSummaryEl.style.display = isOpen ? '' : 'none';
+            updateTipSummary();
             tipChevron.style.transform = isOpen ? 'rotate(-90deg)' : '';
         });
 
+        // Nodes refuse a transaction with a smaller output, so such a tip is left out.
+        function isTipTooSmall(sats) {
+            return sats < BitcoinCrypto.dustLimit(document.getElementById('tipAddress').value.trim());
+        }
+
+        // The tip that is paid, which can be less than what was entered
         function getTipSats() {
-            return parseInt(document.getElementById('tipSats').value) || 0;
+            const sats = parseInt(document.getElementById('tipSats').value) || 0;
+            return isTipTooSmall(sats) ? 0 : sats;
         }
 
         function updateTipSummary() {
             const tipSats = getTipSats();
+            const entered = parseInt(document.getElementById('tipSats').value) || 0;
             if (tipSats > 0) {
                 const pct = state.totalSat > 0 ? (tipSats / state.totalSat * 100).toFixed(2) : '0.00';
                 tipSummaryEl.textContent = `${tipSats.toLocaleString()} sats | ${pct}%`;
             } else {
-                tipSummaryEl.textContent = 'No tip';
+                tipSummaryEl.textContent = entered > 0 ? 'No tip: too small to send' : 'No tip';
             }
+            // The open section shows the tip itself, but not that it is left out.
+            const isOpen = tipBody.style.display !== 'none';
+            tipSummaryEl.style.display = isOpen && !(entered > 0 && tipSats === 0) ? 'none' : '';
         }
 
         function recalcTipIfPreset() {
@@ -754,7 +765,7 @@
             if (!activeBtn) return;
             const pct = parseFloat(activeBtn.dataset.pct);
             const tipSats = Math.floor(state.totalSat * pct / 100);
-            document.getElementById('tipSats').value = tipSats || '';
+            document.getElementById('tipSats').value = isTipTooSmall(tipSats) ? '' : tipSats;
             updateTipSummary();
         }
 
@@ -1166,6 +1177,14 @@
 
         document.getElementById('destAddress').addEventListener('input', () => updateFeeEstimate());
 
+        // Why an amount cannot be sent to this address, or null. Without a valid address only the sign counts.
+        function amountProblem(amountSat, destAddr, tipSat) {
+            if (amountSat <= 0) return 'Insufficient funds for this fee rate';
+            let limit = 0;
+            try { limit = BitcoinCrypto.dustLimit(destAddr); } catch { /* not entered yet */ }
+            return amountSat < limit ? 'Too few coins to send after the fee' + (tipSat > 0 ? ' and the tip' : '') : null;
+        }
+
         function updateFeeEstimate() {
             recalcTipIfPreset();
             const feeRate = getFeeRate();
@@ -1178,14 +1197,14 @@
             feeCalc.textContent = `Estimated fee: ${feeSat.toLocaleString()} sats (${vsize} vB)`;
             feeCalc.style.display = feeSat > 0 ? '' : 'none';
 
-            if (receiveSat > 0) {
+            const problem = amountProblem(receiveSat, document.getElementById('destAddress').value.trim(), tipSat);
+            if (!problem) {
                 const btc = (receiveSat / 1e8).toFixed(8);
                 document.getElementById('receiveAmount').textContent =
                     `${receiveSat.toLocaleString()} sats (${btc} BTC)`;
                 document.getElementById('btnSweep').disabled = false;
             } else {
-                document.getElementById('receiveAmount').textContent =
-                    'Insufficient funds for this fee rate';
+                document.getElementById('receiveAmount').textContent = problem;
                 document.getElementById('btnSweep').disabled = true;
             }
 
@@ -1202,6 +1221,10 @@
             try {
                 const { hrp } = BitcoinCrypto.bech32Decode(destAddr);
                 const expectedHrp = BitcoinCrypto._networkHrp(state.network);
+                if (hrp === null) {
+                    alert(`This is not a valid "${expectedHrp}1..." address. Other kinds of address cannot be used here.`);
+                    return;
+                }
                 if (hrp !== expectedHrp) {
                     const networkNames = { bc: 'mainnet', tb: 'testnet4', bcrt: 'regtest' };
                     alert(`Address prefix "${hrp}" does not match the selected network (${state.network}). ` +
@@ -1230,8 +1253,9 @@
                 const feeSat = vsize * feeRate;
                 const amountSat = state.totalSat - feeSat - tipSat;
 
-                if (amountSat <= 0) {
-                    alert('Insufficient funds for this fee rate.');
+                const problem = amountProblem(amountSat, destAddr, tipSat);
+                if (problem) {
+                    alert(problem + '.');
                     return;
                 }
 
