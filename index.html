@@ -400,9 +400,16 @@
             border-radius: 10px;
             text-align: center;
             line-height: 1.5;
+            scroll-margin: 16px;
         }
 
-        .key-question[hidden] { display: none; }
+        /* After a download from the question */
+        .key-question.downloaded {
+            background: rgba(46, 204, 113, 0.05);
+            border-color: rgba(46, 204, 113, 0.5);
+        }
+
+        .key-question[hidden], .key-question [hidden] { display: none; }
 
         .key-question p { margin-bottom: 0.75rem; text-wrap: balance; }
 
@@ -417,6 +424,30 @@
         .key-question button:focus-visible {
             outline: 2px solid var(--btc-orange);
             outline-offset: 2px;
+        }
+
+        .key-question button:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .key-question #keyQuestionGoOn {
+            color: #f0a8a0;
+            background: transparent;
+            border-color: var(--danger);
+        }
+
+        .key-question #keyQuestionGoOn:hover:enabled { background: rgba(231, 76, 60, 0.15); }
+
+        /* Read out by a screen reader, not shown */
+        .spoken {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+            white-space: nowrap;
         }
 
         .security-notice {
@@ -518,20 +549,35 @@
                 <div class="spinner"></div>
             </button>
 
-            <div class="key-question" id="keyQuestion" role="alertdialog" aria-labelledby="keyQuestionTitle"
-                 aria-describedby="keyQuestionText" hidden>
-                <p><strong id="keyQuestionTitle">You have not downloaded the backup key of this bill.</strong></p>
-                <p id="keyQuestionText">If you go on, it is gone for ever, and only the bill itself can take the coins.</p>
-                <div class="action-bar">
-                    <button class="download-btn" id="keyQuestionDownload" onclick="downloadSegwitBackup()" style="background: var(--btc-orange);">
-                        Download Backup Key
-                    </button>
-                    <button class="plain-btn" id="keyQuestionGoOn" onclick="goOnWithoutBackupKey()">
-                        Go On Without It
-                    </button>
-                    <button class="plain-btn" id="keyQuestionCancel" onclick="closeKeyQuestion()">
-                        Cancel
-                    </button>
+            <div class="key-question" id="keyQuestion" role="group" hidden>
+                <div id="keyQuestionAsk">
+                    <p><strong id="keyQuestionTitle">The backup key of this bill is not downloaded yet.</strong></p>
+                    <p id="keyQuestionText">A new bill replaces this one, and its backup key is then gone for ever. You could no longer take the coins back: only whoever holds the bill could move them.</p>
+                    <div class="action-bar">
+                        <button class="download-btn" id="keyQuestionDownload" onclick="downloadSegwitBackup(true)" style="background: var(--btc-orange);">
+                            Download Backup Key
+                        </button>
+                        <button class="plain-btn" id="keyQuestionCancel" onclick="closeKeyQuestion()">
+                            Cancel
+                        </button>
+                        <button class="plain-btn" id="keyQuestionGoOn" onclick="replaceBill()">
+                            Replace Without It
+                        </button>
+                    </div>
+                </div>
+                <div id="keyQuestionDone" hidden>
+                    <p><strong id="keyQuestionCheck">Is the backup key file in your Downloads folder? Then move it somewhere safe.</strong></p>
+                    <div class="action-bar">
+                        <button class="download-btn" id="keyQuestionMake" onclick="replaceBill()">
+                            Make Another Bill
+                        </button>
+                        <button class="plain-btn" id="keyQuestionAgain" onclick="downloadSegwitBackup(true)">
+                            Download Again
+                        </button>
+                        <button class="plain-btn" id="keyQuestionStay" onclick="closeKeyQuestion()">
+                            Stay Here
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -574,7 +620,7 @@
                     <strong>Download the backup key now: this page does not show it.</strong> Whoever has the
                     file can take the coins until the recipient moves them, so move it out of the Downloads
                     folder to somewhere safe. To take the coins back, import it on the
-                    <a href="recover.html" style="color: var(--btc-orange);">Backup Recovery page</a>.
+                    <a href="recover.html" target="_blank" rel="noopener" style="color: var(--btc-orange);">Backup Recovery page</a>.
                 </p>
             </div>
 
@@ -592,6 +638,8 @@
             </div>
         </div>
     </div>
+
+    <p class="spoken" id="keyQuestionSpoken" role="status"></p>
 
     <div style="text-align: center; padding: 24px 16px 12px; margin-top: 32px; border-top: 1px solid #e0e0e0; color: #999; font-size: 12px; line-height: 1.6;">
         &#9888;&#65039; <strong>No Warranty &middot; Use at Your Own Risk</strong><br>
@@ -705,16 +753,33 @@
         }
 
         let keyQuestionOpener = null;
-        let keyQuestionAskedAt = 0;
+        let keyQuestionTimer = 0;
 
-        function askAboutBackupKey(button) {
+        // Open at the button that was pressed: first the question, and after a download from it
+        // the request to look for the file. The page cannot know that a file was saved.
+        function showKeyQuestion(downloaded) {
             const question = document.getElementById('keyQuestion');
-            keyQuestionOpener = button;
-            keyQuestionAskedAt = performance.now();
-            (button.closest('.action-bar') || button).after(question);
+            (keyQuestionOpener.closest('.action-bar') || keyQuestionOpener).after(question);
+            document.getElementById('keyQuestionAsk').hidden = downloaded;
+            document.getElementById('keyQuestionDone').hidden = !downloaded;
+            question.classList.toggle('downloaded', downloaded);
+            question.setAttribute('aria-labelledby', downloaded ? 'keyQuestionCheck' : 'keyQuestionTitle');
+            if (downloaded) question.removeAttribute('aria-describedby');
+            else question.setAttribute('aria-describedby', 'keyQuestionText');
             question.hidden = false;
+
+            // The question can appear under the pointer: a double-click must not replace the bill.
+            const replace = document.getElementById(downloaded ? 'keyQuestionMake' : 'keyQuestionGoOn');
+            replace.disabled = true;
+            clearTimeout(keyQuestionTimer);
+            keyQuestionTimer = setTimeout(() => { replace.disabled = false; }, 500);
+
             question.scrollIntoView({ block: 'nearest' });
-            document.getElementById('keyQuestionDownload').focus({ preventScroll: true });
+            document.getElementById(downloaded ? 'keyQuestionAgain' : 'keyQuestionDownload')
+                .focus({ preventScroll: true });
+            document.getElementById('keyQuestionSpoken').textContent = downloaded
+                ? document.getElementById('keyQuestionCheck').textContent
+                : `${document.getElementById('keyQuestionTitle').textContent} ${document.getElementById('keyQuestionText').textContent}`;
         }
 
         function closeKeyQuestion() {
@@ -722,12 +787,11 @@
             if (question.hidden) return;
             const hadFocus = question.contains(document.activeElement);
             question.hidden = true;
+            document.getElementById('keyQuestionSpoken').textContent = '';
             if (hadFocus) keyQuestionOpener.focus({ preventScroll: true });
         }
 
-        function goOnWithoutBackupKey() {
-            // The question can scroll under the pointer: a double-click must not answer it.
-            if (performance.now() - keyQuestionAskedAt < 500) return;
+        function replaceBill() {
             closeKeyQuestion();
             generateWallet(keyQuestionOpener, true);
         }
@@ -736,13 +800,20 @@
             if (event.key === 'Escape') closeKeyQuestion();
         });
 
+        // A held Enter key presses nothing in the question.
+        document.getElementById('keyQuestion').addEventListener('keydown', event => {
+            if (event.repeat && event.key === 'Enter') event.preventDefault();
+        });
+
         async function generateWallet(button, withoutBackupKey = false) {
             if (generating) return;
             // No key is made and nothing changes until the person decides.
             if (!withoutBackupKey && backupKeyNotDownloaded()) {
-                askAboutBackupKey(button);
+                keyQuestionOpener = button;
+                showKeyQuestion(false);
                 return;
             }
+            closeKeyQuestion();
             generating = true;
             const btn = document.getElementById('generateBtn');
             btn.classList.add('loading');
@@ -992,14 +1063,14 @@
         }
 
         // The backup key of a SegWit bill that has one, for the recover page.
-        function downloadSegwitBackup() {
+        function downloadSegwitBackup(fromQuestion = false) {
             if (!currentWallet) return;
             const wallet = currentWallet.wallet;
             if (wallet.type !== BitcoinCrypto.SEGWIT_BACKUP_TYPE) return;
 
             // A second copy gets its own name, as above.
-            currentWallet.keyCopies = (currentWallet.keyCopies || 0) + 1;
-            const suffix = currentWallet.keyCopies > 1 ? `_${currentWallet.keyCopies}` : '';
+            const copy = (currentWallet.keyCopies || 0) + 1;
+            const suffix = copy > 1 ? `_${copy}` : '';
 
             const blob = new Blob([JSON.stringify(wallet.backup_file, null, 2)], { type: 'application/json' });
             const link = document.createElement('a');
@@ -1010,9 +1081,11 @@
             document.body.removeChild(link);
             URL.revokeObjectURL(link.href);
 
-            // There is nothing left to ask.
-            closeKeyQuestion();
+            // Counted only now: a download that fails before this is none.
+            currentWallet.keyCopies = copy;
             updateLeaveWarning();
+            if (fromQuestion) showKeyQuestion(true);
+            else closeKeyQuestion();
         }
     </script>
 </body>
