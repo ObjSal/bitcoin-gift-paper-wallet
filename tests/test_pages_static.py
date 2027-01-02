@@ -1553,6 +1553,14 @@ def test_missing_script_is_told_on_the_button(site):
             page.goto(f"{site.base}/")
             assert page.inner_text("#generateBtn").strip() == "Could not load. Reload the page.", name
             assert page.is_disabled("#generateBtn"), f"{name}: the button can be pressed"
+            page.wait_for_function("() => document.getElementById('keyQuestionSpoken').textContent"
+                                   " === 'Could not load. Reload the page.'")
+            page.hover("#generateBtn", force=True)
+            page.wait_for_timeout(300)  # past the transition
+            ratio = contrast_of(page, "#generateBtn")
+            assert ratio >= 4.5, f"{name}: the label is too faint, {ratio:.2f}"
+            assert page.eval_on_selector("#generateBtn", "e => [getComputedStyle(e).transform,"
+                   " getComputedStyle(e).boxShadow]") == ["none", "none"], f"{name}: lifts under the pointer"
             page.click("#optTaproot")  # the rest of the page still answers, without an error
             assert page.is_visible("#backupOption"), name
         logged = [p for p in site.problems if p.startswith("console error at") and f"/js/{name}.js: " in p and "503" in p]
@@ -1833,16 +1841,23 @@ def contrast_of(page, selector):
         const layers = [];
         for (let e = document.querySelector(selector); e && e !== document.body; e = e.parentElement)
             layers.unshift(getComputedStyle(e));
-        let backs = [[15, 52, 96]];
+        let backs = [[15, 52, 96]], unders = backs;
         for (const style of layers) {
+            unders = backs;
             backs = backs.map(back => over(back, rgba(style.backgroundColor)));
             const stops = style.backgroundImage.match(/rgba?\\([^)]*\\)/g);
             if (stops) backs = backs.flatMap(back => stops.map(stop => over(back, rgba(stop))));
         }
         const light = c => c.map(v => v / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
             .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-        const text = light(rgba(getComputedStyle(document.querySelector(selector)).color)[0]);
-        return Math.min(...backs.map(light).map(b => (Math.max(text, b) + 0.05) / (Math.min(text, b) + 0.05)));
+        const style = getComputedStyle(document.querySelector(selector));
+        const color = rgba(style.color)[0], o = Number(style.opacity);
+        // A faded element lets what is under it through, its text as much as its background.
+        return Math.min(...backs.map((back, i) => {
+            const under = unders[i % unders.length];
+            const [t, k] = [color, back].map(c => light(over(under, [c, o])));
+            return (Math.max(t, k) + 0.05) / (Math.min(t, k) + 0.05);
+        }));
     }""", selector)
 
 
@@ -2263,15 +2278,36 @@ def expect_failure(site, page, act):
 
 
 def test_early_click_waits_for_the_picture(site):
+    def height(page, button):
+        return page.eval_on_selector(button, "e => e.getBoundingClientRect().height")
+
     with site.page() as page:
         held = []
         open_generator(page, site, lambda route: held.append(route))
+        page.wait_for_selector("#generateBtn:not([disabled])")
+        ready = height(page, "#generateBtn")
         page.dblclick("#generateBtn")
         assert_waiting(page)
+        assert height(page, "#generateBtn") == ready, "another height while generating"
         wait_until_held(page, held)
         held[0].continue_()
         assert_one_bill(page, ["generateSegwitAddress", "mainnet", False],
                         ["segwit", False, "mainnet"])
+
+
+    with site.page() as page:  # the faucet's button shows a spinner too
+        held = []
+        page.route(f"**{HEALTH_PROBE}", lambda route: route.fulfill(json={"status": "ok"}))
+        page.route("**/api/faucet", lambda route: held.append(route))
+        page.goto(f"{site.base}/faucet.html", wait_until="networkidle")
+        ready = height(page, "#fundBtn")
+        page.fill("#addressInput", ADDRESS_1)
+        page.click("#fundBtn")
+        wait_until_held(page, held)
+        assert height(page, "#fundBtn") == ready, "faucet: another height while funding"
+        held[0].fulfill(json={"txid": BROADCAST_TXID, "address": ADDRESS_1, "amount_btc": "1.0",
+                              "amount_sat": 100_000_000})
+        page.wait_for_selector("#resultCard.visible")
 
 
 def test_double_click_makes_one_wallet(site):
@@ -2389,6 +2425,8 @@ def test_top_links_do_not_move_and_show_the_faucet_only_with_the_server(site):
                     probes[0].fulfill(json={"status": "ok"})
                 else:
                     probes[0].continue_()  # the static host has no such address
+            assert all(h < 25 for h in page.eval_on_selector_all(
+                ".nav-links a", "all => all.map(a => a.getBoundingClientRect().height)")), f"{name}: a link breaks"
             if ok:
                 page.wait_for_selector(faucet, state="visible")
             else:
@@ -2419,6 +2457,8 @@ def test_filled_buttons_have_readable_text(site):
             page.evaluate("""() => {
                 document.querySelectorAll('[hidden]').forEach(e => e.hidden = false);
                 document.querySelector('.fee-preset')?.classList.add('active');
+                // A disabled button is faded on purpose, and sweep and recover disable theirs with no amount.
+                document.querySelectorAll('button').forEach(b => b.disabled = false);
             }""")
             for selector in selectors:
                 for state in ("normal", "under the pointer"):

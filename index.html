@@ -68,6 +68,7 @@
             text-decoration: none;
             font-size: 0.9rem;
             margin: 0 0.75rem;
+            white-space: nowrap;
         }
 
         .nav-links a:hover { text-decoration: underline; }
@@ -207,6 +208,7 @@
         .generate-btn {
             display: block;
             width: 100%;
+            min-height: 57px;  /* the height with the spinner */
             padding: 1rem 2rem;
             font-size: 1.1rem;
             font-weight: 600;
@@ -232,6 +234,15 @@
             opacity: 0.6;
             cursor: not-allowed;
             transform: none;
+        }
+
+        .generate-btn.failed:disabled {
+            opacity: 1;
+            background: rgba(231, 76, 60, 0.12);
+            border: 1px solid var(--danger);
+            color: #e8a0a0;
+            box-shadow: none;
+            cursor: default;
         }
 
         .generate-btn .spinner {
@@ -1108,6 +1119,13 @@
         document.querySelector('#generateBtn .btn-text').textContent =
             filesLoaded ? 'Generate New Wallet' : 'Could not load. Reload the page.';
         document.getElementById('generateBtn').disabled = !filesLoaded;
+        document.getElementById('generateBtn').classList.toggle('failed', !filesLoaded);
+        if (!filesLoaded) {
+            // A moment later: screen readers announce text that arrives, not what is there from the start.
+            setTimeout(() => {
+                document.getElementById('keyQuestionSpoken').textContent = 'Could not load. Reload the page.';
+            }, 100);
+        }
     </script>
 </body>
 </html>
