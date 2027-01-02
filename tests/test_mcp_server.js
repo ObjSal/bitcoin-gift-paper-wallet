@@ -36,7 +36,7 @@ if (BUNDLE_DIR) {
 const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 36;
+const EXPECTED_TESTS = 40;
 
 const MANIFEST_PATH = path.join(PROJECT_ROOT, 'mcp', 'manifest.json');
 const MANIFEST_VERSION = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')).version;
@@ -341,10 +341,13 @@ const toHex = BitcoinCrypto.bytesToHex;
 const fromHex = BitcoinCrypto.hexToBytes;
 const OTHER_KEY = '11'.repeat(32); // of nobody's bill
 
-// A server with a stand-in for the network: put() gives an address coins, sent() lists the transactions.
+// A server with a stand-in for the network: put() gives an address coins, sent() lists the transactions,
+// requests() lists what was asked since put(), and recommend() sets the answer about fees, as text.
 async function withMempool(test) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-mempool-'));
     const sentFile = path.join(folder, 'sent');
+    const requestsFile = path.join(folder, 'requests');
+    const lines = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : [];
     let made = 0;
     const net = {
         // Every other address is empty then, unless it is in a list of addresses that get the same.
@@ -354,9 +357,12 @@ async function withMempool(test) {
             fs.writeFileSync(path.join(folder, 'coins.json'), JSON.stringify(
                 Object.fromEntries([address].flat().map(a => [a, coins]))));
             fs.rmSync(sentFile, { force: true });
+            fs.rmSync(requestsFile, { force: true });
             return coins.map(({ txid, vout, value }) => ({ txid, vout, value_sat: value }));
         },
-        sent: () => fs.existsSync(sentFile) ? fs.readFileSync(sentFile, 'utf8').trim().split('\n') : [],
+        sent: () => lines(sentFile),
+        requests: () => lines(requestsFile),
+        recommend: answer => fs.writeFileSync(path.join(folder, 'fees'), answer),
     };
     net.put('none');
     const client = new Client({ name: 'payment-test', version: '1.0.0' });
@@ -427,12 +433,15 @@ const WAYS = {
 const spend = (client, bill, args) => callToolJSON(client,
     bill.args.wif ? 'sweep_wallet' : 'recover_wallet', { ...bill.args, network: 'mainnet', ...args });
 
-// The smallest amount to each kind of address, and the vB of an output to it.
-const DESTINATIONS = [
-    { address: BitcoinCrypto.deriveSegwitAddressFromPrivkey(fromHex(OTHER_KEY), 'mainnet').address, limit: 294, vb: 31 },
-    { address: BitcoinCrypto.deriveTaprootAddressFromTweakedPrivkey(fromHex(OTHER_KEY), 'mainnet').address, limit: 330, vb: 43 },
-    { address: BitcoinCrypto.deriveSegwitBackupFromBillKey(fromHex(OTHER_KEY), 'mainnet').address, limit: 330, vb: 43 },
+// Each kind of address.
+const destinationsOn = network => [
+    BitcoinCrypto.deriveSegwitAddressFromPrivkey(fromHex(OTHER_KEY), network).address,
+    BitcoinCrypto.deriveTaprootAddressFromTweakedPrivkey(fromHex(OTHER_KEY), network).address,
+    BitcoinCrypto.deriveSegwitBackupFromBillKey(fromHex(OTHER_KEY), network).address,
 ];
+// The smallest amount to each kind of address, and the vB of an output to it.
+const DESTINATIONS = destinationsOn('mainnet').map((address, i) => (
+    { address, ...[{ limit: 294, vb: 31 }, { limit: 330, vb: 43 }, { limit: 330, vb: 43 }][i] }));
 const TIP = { address: 'bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f', limit: 294, vb: 31 };
 
 async function testBackupKeyBills() {
@@ -557,7 +566,6 @@ async function testBackupKeyBills() {
     try {
         await withMempool(async (client, net) => {
             const key = BitcoinCrypto.generatePrivateKey();
-            const destination = DESTINATIONS[0].address;
             const cases = [
                 ['its own network', true, 'mainnet', 'mainnet', true],
                 ['testnet4', true, 'testnet4', 'testnet4', true],
@@ -565,6 +573,7 @@ async function testBackupKeyBills() {
                 ['uncompressed', false, 'mainnet', 'mainnet', false],
             ];
             for (const [label, compressed, keyNetwork, network, known] of cases) {
+                const destination = destinationsOn(network)[0];
                 const bill = { args: { wif: BitcoinCrypto.privateKeyToWif(key, compressed, keyNetwork) } };
                 const backup = BitcoinCrypto.deriveSegwitBackupFromBillKey(key, network).address;
                 const segwit = BitcoinCrypto.deriveSegwitAddressFromPrivkey(key, network).address;
@@ -720,6 +729,137 @@ async function testPayments() {
         });
         pass('a rest too small to send is an error and nothing is broadcast (6 ways, 3 kinds of address)');
     } catch (e) { fail('a rest too small to send', e.message); }
+
+    // The text of an error, which shows neither the bill's keys nor the destination.
+    const errorOf = async (client, bill, args, label) => {
+        const text = await spend(client, bill, args).then(r => r.error ? JSON.stringify(r) : '', e => e.message);
+        assert(text, `${label}: no error`);
+        const { wif, backup_wif } = bill.args;
+        const key = BitcoinCrypto.wifToPrivateKey(wif || backup_wif).privateKey;
+        const hidden = [wif || backup_wif, toHex(key), ...(args.destination ? [String(args.destination)] : [])];
+        assert(!hidden.some(s => text.toLowerCase().includes(s.toLowerCase())), `${label}: the error shows a key or the destination`);
+        return text;
+    };
+    const PREFIXES = { mainnet: 'bc1', testnet4: 'tb1', regtest: 'bcrt1' };
+
+    // ── test_destination_network ─────────────────────────────────────────
+    try {
+        await withMempool(async (client, net) => {
+            for (const [way, { make }] of Object.entries(WAYS)) {
+                for (const network of Object.keys(PREFIXES)) {
+                    const bill = make(network);
+                    const refused = async (destination, expected, label) => {
+                        net.put(bill.address, 100000);
+                        const text = await errorOf(client, bill, { network, destination, fee_rate: 1 }, label);
+                        assert(expected.every(part => text.includes(part)), `${label}: another error`);
+                        assert(net.requests().length === 0 && net.sent().length === 0, `${label}: something was requested`);
+                    };
+                    for (const other of Object.keys(PREFIXES).filter(n => n !== network)) {
+                        for (const address of destinationsOn(other)) {
+                            for (const destination of [address, address.toUpperCase()]) {
+                                await refused(destination, [network, `"${PREFIXES[network]}...`, other, `"${PREFIXES[other]}...`],
+                                    `${way}, ${network} to ${other}`);
+                            }
+                        }
+                    }
+                    const program = Array.from(BitcoinCrypto.bech32Decode(DESTINATIONS[0].address).witprog);
+                    await refused(BitcoinCrypto.bech32Encode('ltc', 0, program, 'bech32'),
+                        ['unknown network', network, `"${PREFIXES[network]}...`], `${way}, ${network} to another coin`);
+                    for (const [label, destination] of [['a key', bill.args.wif || bill.args.backup_wif], ['nothing', undefined],
+                        ['a number', 5], ['a wrong checksum', `${destinationsOn(network)[0].slice(0, -1)}b`]]) {
+                        await refused(destination, ['not a valid address'], `${way}, ${network}, ${label}`);
+                    }
+                    // The right network works, in capitals too.
+                    const right = destinationsOn(network);
+                    for (const destination of [...right, right[0].toUpperCase()]) {
+                        net.put(bill.address, 100000);
+                        const r = await spend(client, bill, { network, destination, fee_rate: 1, tip_sats: 0 });
+                        assert(r.status === 'broadcast' && net.sent().length === 1
+                            && parseTx(net.sent()[0]).outputs[0][1] === scriptOf(destination), `${way}, ${network}: not sent`);
+                    }
+                }
+            }
+        });
+        pass('a destination of another network is refused before any request (6 ways, 3 networks)');
+    } catch (e) { fail('a destination of another network', e.message); }
+
+    // ── test_fee_limit ───────────────────────────────────────────────────
+    const destination = DESTINATIONS[0].address;
+    try {
+        await withMempool(async (client, net) => {
+            for (const [way, { size, make }] of Object.entries(WAYS)) {
+                const bill = make('mainnet');
+                const fee = rate => Math.ceil(Math.ceil(size(1) + DESTINATIONS[0].vb) * rate);
+                const sends = async (rate, args) => {
+                    net.put(bill.address, 1000000);
+                    const r = await spend(client, bill, { destination, tip_sats: 0, ...args });
+                    assert(r.status === 'broadcast' && r.fee_rate_sat_vb === rate && r.fee_sats === fee(rate)
+                        && parseTx(net.sent()[0]).outputs[0][0] === 1000000 - fee(rate), `${way}, ${rate}: ${r.error}`);
+                };
+                for (const rate of [0.5, 200]) {
+                    net.recommend(JSON.stringify({ halfHourFee: rate }));
+                    await sends(rate, {});
+                    await sends(rate, { fee_rate: null });
+                }
+                for (const rate of [200.01, 201, 100000]) {
+                    net.recommend(JSON.stringify({ halfHourFee: rate }));
+                    net.put(bill.address, 1000000);
+                    const r = JSON.parse(await errorOf(client, bill, { destination, tip_sats: 0 }, `${way}, ${rate}`));
+                    assert(!r.status && net.sent().length === 0, `${way}, ${rate}: sent`);
+                    assert(r.recommended_fee_rate === rate && r.fee_rate_limit === 200 && r.estimated_fee_sats === fee(rate),
+                        `${way}, ${rate}: wrong in the answer`);
+                    assert(r.note.includes(` ${rate} sat/vB`) && r.note.includes(' 200 sat/vB') && r.note.includes(` ${fee(rate)} of `)
+                        && /Ask the user.*call again with fee_rate/.test(r.note), `${way}, ${rate}: wrong text`);
+                }
+                // A given rate has no limit, and the recommended one is not asked for.
+                for (const rate of [200.01, 1000]) {
+                    await sends(rate, { fee_rate: rate });
+                    assert(!net.requests().some(r => r.includes('/fees/')), `${way}: asked for the recommended rate`);
+                }
+            }
+        });
+        pass('a recommended fee rate above 200 sat/vB is not used, a given one is (6 ways)');
+    } catch (e) { fail('a high fee rate', e.message); }
+
+    // ── test_bad_recommended_fee ─────────────────────────────────────────
+    try {
+        await withMempool(async (client, net) => {
+            for (const [way, { make }] of Object.entries(WAYS)) {
+                const bill = make('mainnet');
+                for (const answer of ['', 'no JSON', 'null', '[]', '{}', '{"fastestFee":5,"hourFee":1}',
+                    ...['null', '0', '-1', '-0.5', '"3"', '"NaN"', 'NaN', '1e999', '-1e999', 'true', '[3]', '{}']
+                        .map(rate => `{"halfHourFee":${rate}}`)]) {
+                    net.recommend(answer);
+                    net.put(bill.address, 100000);
+                    const text = await errorOf(client, bill, { destination }, `${way}, ${answer}`);
+                    assert(/call again with fee_rate/.test(text), `${way}, ${answer}: another error`);
+                    assert(net.sent().length === 0, `${way}, ${answer}: sent`);
+                }
+                assert((await spend(client, bill, { destination, fee_rate: 2 })).status === 'broadcast',
+                    `${way}: a given rate does not help`);
+            }
+        });
+        pass('without a usable recommended fee rate nothing is sent, and the error asks for one (6 ways)');
+    } catch (e) { fail('a recommended fee rate that is not usable', e.message); }
+
+    // ── test_bad_given_fee ───────────────────────────────────────────────
+    try {
+        await withMempool(async (client, net) => {
+            for (const [way, { make }] of Object.entries(WAYS)) {
+                const bill = make('mainnet');
+                // JSON.stringify makes null of Infinity, so that one is written as a number too large.
+                for (const rate of [0, -1, -0.5, '3', '', 'NaN', 'high', true, false, [3], {}, JSON.rawJSON('1e999'),
+                    bill.args.wif || bill.args.backup_wif]) {
+                    net.put(bill.address, 100000);
+                    const label = `${way}, ${typeof rate}`;
+                    const text = await errorOf(client, bill, { destination, fee_rate: rate }, label);
+                    assert(/fee_rate must be a number above 0/.test(text), `${label}: another error`);
+                    assert(net.requests().length === 0 && net.sent().length === 0, `${label}: something was requested`);
+                }
+            }
+        });
+        pass('a given fee rate that is not a number above 0 is refused before any request (6 ways)');
+    } catch (e) { fail('a given fee rate that is not usable', e.message); }
 }
 
 async function main() {
