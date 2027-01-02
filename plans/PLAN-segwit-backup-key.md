@@ -79,6 +79,7 @@ the look by the two design agents.
 4. **Trying it with test coins**: one bill swept, one taken back, one with the QR code covered and the key typed.
    On 2027-01-02 the owner asked Claude to do this instead, with every combination, and to make tests of it.
 5. Real bitcoin: a small change, and only after the owner says so. From then on the format is fixed.
+   Before it, "Generate Another" must ask if the backup key was never downloaded: without that file, nobody can take the coins back.
 
 ## Checks
 
