@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.2",
   "name": "bitcoin-gift-wallet",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "display_name": "Bitcoin Gift Wallet",
   "description": "Generate, manage, and spend Bitcoin paper wallets. Create printable bill images with QR codes (SegWit and Taproot), check balances, sweep funds, and recover using backup keys. All keys and signing happen locally — nothing leaves your machine.",
   "author": {
@@ -26,7 +26,7 @@
   "tools": [
     {
       "name": "generate_segwit_wallet",
-      "description": "Generate a Bitcoin SegWit (P2WPKH, bc1q...) paper wallet bill image"
+      "description": "Generate a Bitcoin SegWit (P2WPKH, bc1q...) paper wallet bill image, with optional separate backup key (experimental)"
     },
     {
       "name": "generate_taproot_wallet",
@@ -46,7 +46,7 @@
     },
     {
       "name": "recover_wallet",
-      "description": "Recover funds from a Taproot paper wallet using the backup key"
+      "description": "Recover funds from a Taproot paper wallet, or a SegWit one with a backup key, using the backup key"
     },
     {
       "name": "open_wallet_app",

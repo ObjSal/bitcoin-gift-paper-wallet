@@ -75,7 +75,7 @@ networks protect the format, and Bitcoin Core confirms them for each network.
    would end up in the same place, which would blur who spent the coins.
 5. **Bill**: the type is printed, exactly as `SegWit (backup key)`, because the sweep page asks for it in these words, with "Scan to take the coins." and "Other wallets show 0." under it. Its picture is reviewed.
 6. **Which key was used**: after the sweep, a line in the README tells how to read it from the transaction. No new page.
-7. **Claude Desktop tool**: nothing yet. It finds no coins on such a bill. It follows later, with a new bundle that the owner approves.
+7. **Claude Desktop tool**: since version 1.5.3 it makes, sweeps and takes back such bills. Older versions find no coins on them.
 
 ## Order
 

@@ -7,11 +7,12 @@
  *   Test 2: Taproot+backup generate → fund → sweep (no tip) → recover (0.5% tip)
  *   Test 3: SegWit sweep with tip_sats (fixed 50k sats)
  *   Test 4: Taproot recover with tip_sats (fixed 25k sats)
- *   Tests 5 to 8: several coins (SegWit, Taproot without and with a backup key,
- *           recovery), each address filled and emptied twice
- *   Test 9: check_all_balances across all regtest wallets
- *   Tests 10 to 13: the fee rate of a sweep (SegWit, Taproot without and with a backup key)
- *           and of a recovery, to each kind of address, read from the node
+ *   Tests 5 to 10: several coins (SegWit, Taproot without and with a backup key, its
+ *           recovery, SegWit with a backup key, its recovery), each address filled and emptied twice
+ *   Test 11: check_all_balances across all regtest wallets
+ *   Tests 12 to 17: the fee rate of a sweep and of a recovery of the same kinds, to each kind
+ *           of address, read from the node, and the witness of a SegWit bill with a backup key
+ *   Test 18: the smallest tip and the smallest rest that the node accepts
  *
  * Requires: Bitcoin Core (bitcoind + bitcoin-cli) in PATH, npm install in mcp/.
  *
@@ -42,7 +43,7 @@ if (BUNDLE_DIR) {
 }
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 13;
+const EXPECTED_TESTS = 18;
 
 let passed = 0;
 let failed = 0;
@@ -448,7 +449,7 @@ async function main() {
             pass('Taproot: recover with tip_sats (fixed 25k sats)');
         } catch (e) { fail('Recover with tip_sats', e.message); }
 
-        // ── Tests 5 to 8: several coins, each address used twice ──────────
+        // ── Tests 5 to 10: several coins, each address used twice ──────────
 
         // The size counted for n coins and one output to a bc1q address, in vB.
         const COIN = 30_000_000;
@@ -457,6 +458,8 @@ async function main() {
             taproot:         { type: 'taproot_untweaked', vsize: n => 11 + n * 58 + 31 },
             taproot_tweaked: { type: 'taproot_tweaked', vsize: n => 11 + n * 58 + 31 },
             recovery:        { type: 'taproot_script_path', vsize: n => Math.ceil(10.5 + n * 74.75 + 31) },
+            segwit_backup:   { type: 'segwit_backup', vsize: n => Math.ceil(10.5 + n * 78 + 31) },
+            'segwit_backup, recovery': { type: 'segwit_backup', vsize: n => Math.ceil(10.5 + n * 78.25 + 31) },
         };
         const coinsAt = async address => (await httpPost(`${baseUrl}/api/utxos`,
             { address, network: 'regtest' })).utxos.map(c => [c.txid, c.value_sat]);
@@ -465,7 +468,7 @@ async function main() {
             try {
                 console.log(`\n--- Several coins: ${kind} ---`);
                 const gen = await callToolJSON(client,
-                    kind === 'segwit' ? 'generate_segwit_wallet' : 'generate_taproot_wallet',
+                    kind.startsWith('segwit') ? 'generate_segwit_wallet' : 'generate_taproot_wallet',
                     { network: 'regtest', open_preview: false,
                         ...(kind !== 'segwit' && { backup_key: kind !== 'taproot' }) });
                 generatedFiles.push(gen.bill_image, gen.metadata_json);
@@ -483,9 +486,13 @@ async function main() {
                     generatedFiles.push(dest.bill_image, dest.metadata_json);
 
                     const to = { destination: dest.address, fee_rate: 2, tip_percent: 0, network: 'regtest' };
-                    const sent = kind === 'recovery'
-                        ? await callToolJSON(client, 'recover_wallet', { ...to,
-                            backup_wif: gen.backup_private_key_wif, internal_pubkey_hex: gen.internal_pubkey_hex })
+                    // The keys of a recovery come from the saved file.
+                    const saved = JSON.parse(fs.readFileSync(gen.metadata_json, 'utf8'));
+                    const sent = kind.endsWith('recovery')
+                        ? await callToolJSON(client, 'recover_wallet', { ...to, ...(kind === 'recovery'
+                            ? { backup_wif: saved.backup_private_key_wif, internal_pubkey_hex: saved.internal_pubkey_hex }
+                            : { backup_wif: saved.segwit_backup_private_key_wif,
+                                bill_public_key_hex: saved.bill_public_key_hex }) })
                         : await callToolJSON(client, 'sweep_wallet', { ...to, wif: gen.private_key_wif });
                     assert(sent.status === 'broadcast', `Not sent: ${JSON.stringify(sent)}`);
                     assert(sent.address_type === type, `Expected ${type}, got ${sent.address_type}`);
@@ -501,10 +508,10 @@ async function main() {
             } catch (e) { fail(`several coins: ${kind}`, e.message); }
         }
 
-        // ── Test 9: check_all_balances on regtest ─────────────────────────
+        // ── Test 11: check_all_balances on regtest ─────────────────────────
 
         try {
-            console.log('\n--- Test 9: check_all_balances (regtest) ---');
+            console.log('\n--- Test 11: check_all_balances (regtest) ---');
             const r = await callToolJSON(client, 'check_all_balances', { network: 'regtest' });
             assert(typeof r.total_wallets === 'number', 'Missing total_wallets');
             assert(r.total_wallets >= 1, `Expected at least 1 regtest wallet, got ${r.total_wallets}`);
@@ -512,7 +519,7 @@ async function main() {
             pass(`check_all_balances (${r.total_wallets} regtest wallets)`);
         } catch (e) { fail('check_all_balances (regtest)', e.message); }
 
-        // ── Tests 10 to 13: the fee rate, for each kind of destination ────
+        // ── Tests 12 to 17: the fee rate, for each kind of destination ────
 
         const node = (...command) => execFileSync('bitcoin-cli', ['-regtest', '-rpcport=18443',
             '-rpcuser=test', '-rpcpassword=test', ...command], { encoding: 'utf8' }).trim();
@@ -524,7 +531,17 @@ async function main() {
                 return { address: made.address, private_key_wif: BitcoinCrypto.privateKeyToWif(
                     BitcoinCrypto.hexToBytes(made.tweaked_private_key_hex), true, 'regtest') };
             },
-            taproot_script_path: () => BitcoinCrypto.generateTaprootAddress('regtest', true),
+            taproot_script_path: () => {
+                const made = BitcoinCrypto.generateTaprootAddress('regtest', true);
+                return { address: made.address, recovery: {
+                    backup_wif: made.backup_private_key_wif, internal_pubkey_hex: made.internal_pubkey_hex } };
+            },
+            segwit_backup: () => BitcoinCrypto.generateSegwitBackupAddress('regtest'),
+            'segwit_backup, recovery': () => {
+                const made = BitcoinCrypto.generateSegwitBackupAddress('regtest');
+                return { address: made.address, script_hex: made.script_hex, recovery: {
+                    backup_wif: made.backup_private_key_wif, bill_public_key_hex: made.public_key_hex } };
+            },
         };
         // [coins, sat/vB, tip in percent]. At 1 sat/vB, the lowest rate the node relays, a fee
         // that is too low is refused.
@@ -537,7 +554,8 @@ async function main() {
         };
         for (const [type, makeBill] of Object.entries(bills)) {
             const wrong = [];
-            const isRecovery = type === 'taproot_script_path';
+            const isRecovery = type === 'taproot_script_path' || type.endsWith('recovery');
+            const withBackupKey = type.startsWith('segwit_backup');
             console.log(`\n--- Fee rate: ${type} ---`);
             for (const [script, makeDestination] of Object.entries(destinations)) {
                 for (const [count, rate, tip] of isRecovery ? recoveries : sweeps) {
@@ -548,15 +566,13 @@ async function main() {
                         for (let i = 0; i < count; i++) {
                             await httpPost(`${baseUrl}/api/faucet`, { address: bill.address, amount: COIN / 1e8 });
                         }
-                        const key = isRecovery
-                            ? { backup_wif: bill.backup_private_key_wif, internal_pubkey_hex: bill.internal_pubkey_hex }
-                            : { wif: bill.private_key_wif };
+                        const key = bill.recovery || { wif: bill.private_key_wif };
                         const answer = await client.callTool({
                             name: isRecovery ? 'recover_wallet' : 'sweep_wallet',
                             arguments: { ...key, destination, fee_rate: rate, network: 'regtest', tip_percent: tip } });
                         assert(!answer.isError, 'the node refused it');
                         const sent = JSON.parse(answer.content[0].text);
-                        assert(sent.status === 'broadcast' && sent.address_type === type, 'not sent');
+                        assert(sent.status === 'broadcast' && sent.address_type === type.split(',')[0], 'not sent');
 
                         // The rest is read from the block.
                         const tx = JSON.parse(node('getrawtransaction', sent.txid, '1', node('getbestblockhash')));
@@ -566,14 +582,88 @@ async function main() {
                         const fee = COIN * count - tx.vout.reduce((sum, o) => sum + Math.round(o.value * 1e8), 0);
                         assert(fee === sent.fee_sats, `paid ${fee}, reported ${sent.fee_sats}`);
                         assert(fee >= tx.vsize * rate, `${(fee / tx.vsize).toFixed(2)} sat/vB paid`);
+                        if (withBackupKey) {
+                            // Two items: the bill's key. Three, the second one empty: the backup key.
+                            assert(tx.vin.every(({ txinwitness: items }) => items.length === (isRecovery ? 3 : 2)
+                                && items.at(-1) === bill.script_hex && (!isRecovery || items[1] === '')),
+                            'the witness shows another key');
+                        }
                         const over = fee / rate - tx.vsize;
-                        assert(over <= (isRecovery ? 0 : 1 + 2 * count), `counted ${over} vB more than the real size`);
+                        assert(over <= (type === 'taproot_script_path' ? 0 : 1 + 2 * count), `counted ${over} vB more than the real size`);
                     } catch (e) { wrong.push(`${label}: ${e.message}`); }
                 }
             }
             if (wrong.length) fail(`fee rate: ${type}`, wrong.join('; '));
             else pass(`fee rate: ${type}, to 3 kinds of address`);
         }
+
+        // ── Test 18: the smallest amounts ─────────────────────────────────
+
+        try {
+            console.log('\n--- Test 18: the smallest tip and rest ---');
+            const TIP = 294; // the smallest to the tip address, which is bcrt1q...
+            const RATE = 100;
+            const sizes = { segwit: 11 + 69, taproot_untweaked: 11 + 58, taproot_tweaked: 11 + 58,
+                taproot_script_path: 10.5 + 74.75, segwit_backup: 10.5 + 78, 'segwit_backup, recovery': 10.5 + 78.25 };
+            for (const [script, limit, outputSize] of [
+                ['witness_v0_keyhash', 294, 31], ['witness_v1_taproot', 330, 43], ['witness_v0_scripthash', 330, 43]]) {
+                for (const [type, makeBill] of Object.entries(bills)) {
+                    const label = `${type} to ${script}`;
+                    const fee = tip => Math.ceil(sizes[type] + outputSize + (tip ? 31 : 0)) * RATE;
+                    const fill = async sats => {
+                        const bill = makeBill();
+                        const funded = await httpPost(`${baseUrl}/api/faucet`, { address: bill.address, amount: sats / 1e8 });
+                        assert(funded.success, `${label}: the faucet failed`);
+                        return bill;
+                    };
+                    const spend = async (bill, destination, tip_sats) => {
+                        const answer = await client.callTool({
+                            name: bill.recovery ? 'recover_wallet' : 'sweep_wallet',
+                            arguments: { ...(bill.recovery || { wif: bill.private_key_wif }),
+                                destination, fee_rate: RATE, tip_sats, network: 'regtest' } });
+                        assert(!answer.isError, `${label}: the node refused it`);
+                        return JSON.parse(answer.content[0].text);
+                    };
+
+                    // Exactly the limit for both: the node takes it.
+                    let destination = destinations[script]();
+                    let bill = await fill(fee(TIP) + TIP + limit);
+                    let sent = await spend(bill, destination, TIP);
+                    assert(sent.status === 'broadcast' && sent.tip_sats === TIP && sent.amount_sats === limit,
+                        `${label}: the smallest amounts were not sent`);
+                    assert(JSON.stringify(await coinsAt(destination)) === JSON.stringify([[sent.txid, limit]]),
+                        `${label}: another amount arrived`);
+
+                    // One less for the tip: left out, and the rest arrives.
+                    destination = destinations[script]();
+                    bill = await fill(fee(0) + TIP - 1 + limit);
+                    sent = await spend(bill, destination, TIP - 1);
+                    assert(sent.status === 'broadcast' && sent.tip_sats === 0 && sent.tip_note,
+                        `${label}: the small tip was not left out`);
+                    assert(JSON.stringify(await coinsAt(destination)) === JSON.stringify([[sent.txid, TIP - 1 + limit]]),
+                        `${label}: another amount arrived without the tip`);
+
+                    // One less for the rest: an error, and the coin stays.
+                    destination = destinations[script]();
+                    bill = await fill(fee(0) + limit - 1);
+                    const refused = await spend(bill, destination, 0);
+                    assert(refused.error && refused.left_sats === limit - 1 && refused.smallest_sats === limit,
+                        `${label}: no error`);
+                    assert((await coinsAt(bill.address)).length === 1 && (await coinsAt(destination)).length === 0,
+                        `${label}: the coin is gone`);
+                    if (type === 'segwit') {
+                        // The limit is the node's own: it refuses this payment as dust.
+                        const coins = (await httpPost(`${baseUrl}/api/utxos`,
+                            { address: bill.address, network: 'regtest' })).utxos;
+                        const raw = BitcoinCrypto.buildSignedSegwitSweepTx(
+                            BitcoinCrypto.wifToPrivateKey(bill.private_key_wif).privateKey, coins, destination, limit - 1);
+                        const [test] = JSON.parse(node('testmempoolaccept', JSON.stringify([raw])));
+                        assert(test.allowed === false && /dust/.test(test['reject-reason']), `${label}: not dust for the node`);
+                    }
+                }
+            }
+            pass('the smallest tip and rest (6 ways, 3 kinds of address)');
+        } catch (e) { fail('the smallest tip and rest', e.message); }
 
     } finally {
         // Cleanup generated files
