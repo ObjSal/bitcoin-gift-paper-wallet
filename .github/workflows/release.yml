@@ -196,6 +196,7 @@ jobs:
           test "$(jq -r '[.assets[] | "\(.name) \(.digest)"] | join(",")' <<< "$release")" = "$name sha256:$SHA256" ||
             { echo "::error::The draft does not hold the tested file"; exit 1; }
 
+          trap - EXIT # from here on it can be public, so nothing is deleted any more
           url="$(gh api -X PATCH "repos/$GH_REPO/releases/$(jq -r .id <<< "$release")" \
             -F draft=false -f make_latest=true --jq .html_url)"
           echo "::notice::Published: $url"
