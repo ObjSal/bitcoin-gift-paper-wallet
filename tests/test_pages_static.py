@@ -1442,6 +1442,7 @@ CHOICE, TICK = "#segwitBackupOption", "#segwitBackupCheckbox"
 WATCH_GENERATOR = """() => {
     window.__made = [];
     window.__bills = [];
+    window.__designs = [];
     for (const name of ['generateSegwitAddress', 'generateTaprootAddress', 'generateSegwitBackupAddress']) {
         const real = BitcoinCrypto[name];
         BitcoinCrypto[name] = (network, ...rest) => {
@@ -1452,9 +1453,9 @@ WATCH_GENERATOR = """() => {
     const draw = BillGenerator.generateBillDataURL;
     BillGenerator.generateBillDataURL = (...args) => {
         window.__texts = [];
-        window.__rects = [];
         window.__fills = [];
         window.__bills.push([args[3], args[4], args[5]]);  // type, tweaked, network
+        window.__designs.push([args[6], new URL(args[0].src).pathname.split('/assets/')[1]]);
         return draw(...args);
     };
     const write = CanvasRenderingContext2D.prototype.fillText;
@@ -1463,11 +1464,6 @@ WATCH_GENERATOR = """() => {
         window.__texts?.push({ text, font: this.font, left: x, right: x + size.width,
             top: y - size.actualBoundingBoxAscent, bottom: y + size.actualBoundingBoxDescent });
         return write.call(this, text, x, y, ...rest);
-    };
-    const rect = CanvasRenderingContext2D.prototype.fillRect;
-    CanvasRenderingContext2D.prototype.fillRect = function (x, y, width, height) {
-        window.__rects?.push({ left: x, top: y, right: x + width, bottom: y + height });
-        return rect.call(this, x, y, width, height);
     };
     const fill = CanvasRenderingContext2D.prototype.fill;
     CanvasRenderingContext2D.prototype.fill = function (...args) {
@@ -1790,13 +1786,17 @@ def bill_and_its_file(site, network):
 
 
 def test_texts_on_every_kind_of_bill(site):
-    """Only the new kind has the two keys and the plate. Its address fits in the white band, its key is unchanged."""
+    """Only the new kind has the two keys and where to collect. Its address fits its place, its key is unchanged."""
     note = ["collect.byteapps.com"]
     with site.page() as page:
         open_watched(page, site)
         kinds = (("segwit", lambda: page.click("#optSegwit")), ("segwit_backup", lambda: page.check(TICK)),
                  ("taproot", lambda: page.click("#optTaproot")), ("tweaked", lambda: page.check("#backupCheckbox")))
-        for network, (kind, prepare) in itertools.product(("mainnet", "testnet4"), kinds):
+        layouts = page.evaluate("() => BillGenerator.LAYOUTS")
+        cases = [(design, "mainnet") for design in DESIGNS] + [("genesis", "testnet4")]
+        for (design, network), (kind, prepare) in itertools.product(cases, kinds):
+            where = f"{design}, {network}, {kind}"
+            choose(page, design)
             page.select_option("#networkSelect", network)
             prepare()
             make(page)
@@ -1806,30 +1806,27 @@ def test_texts_on_every_kind_of_bill(site):
             rows, drawn = details_of(page), page.evaluate("() => window.__texts")
             wif = next(v for k, v in rows.items() if k.endswith("ON BILL"))
             tweaked = kind == "tweaked"
-            expected = (["VIRES IN NUMERIS", None] + ["(tweaked)"] * tweaked + note * (kind == "segwit_backup")
-                        + [wif] + [" (tweaked)"] * tweaked + [rows["Address"], None])
+            expected = (["(tweaked)"] * tweaked + note * (kind == "segwit_backup")
+                        + [wif] + [" (tweaked)"] * tweaked + [rows["Address"], None])  # last: the time
             texts = [d["text"] for d in drawn]
             same = len(texts) == len(expected) and all(e in (None, t) for e, t in zip(expected, texts))
-            assert same, f"{kind}: other texts on the bill"
-            # Below "PRIVATE KEY" and above the round logo, whose top is at 611
-            marked = lambda x, y: x >= 1500 and 400 <= y <= 611
-            plates = [r for r in page.evaluate("() => window.__rects") if marked(r["left"], r["top"])]
-            keys = [k["color"] for k in page.evaluate("() => window.__fills") if marked(k["x"], k["y"])]
+            assert same, f"{where}: other texts on the bill"
+            layout = layouts[design]
+            marks = layout["backupKeys"]
+            keys = [k["color"] for k in page.evaluate("() => window.__fills")
+                    if math.hypot(k["x"] - marks["x"], k["y"] - marks["y"]) < 20]
             if kind != "segwit_backup":
-                assert not plates and not keys, f"{kind}: has the mark of a backup key"
+                assert not keys, f"{where}: has the keys of a backup key"
             else:
-                assert keys == ["#fde5a7", "#ffffff"], "not two keys, cream under white"
-                assert len(plates) == 1, "not one plate"
-                plate = plates[0]
-                assert (plate["left"], plate["right"]) == (1525, 1809), "the plate is not as wide as the QR box"
-                assert plate["bottom"] <= 603, "the plate is too close to the logo"
-                for line in (d for d in drawn if d["text"] in note):
-                    inside = (plate["left"] + 8 <= line["left"] and line["right"] <= plate["right"] - 8
-                              and plate["top"] <= line["top"] and line["bottom"] <= plate["bottom"])
-                    assert inside, f"not inside the plate: {line['text']}"
-            address = drawn[-2]
-            assert 348 <= address["left"] and address["right"] <= 1149, f"{kind}: the address is too wide"
-            assert ("Arial Narrow" in address["font"]) == (kind != "segwit"), f"{kind}: lettering of the address"
+                assert keys == marks["colors"], f"{where}: not two keys in the colours of the design"
+                line = next(d for d in drawn if d["text"] in note)
+                code, place = layout["privkeyQr"], layout["backupAddress"]
+                assert place["x1"] <= line["left"] and line["right"] <= place["x2"] + 0.5, f"{where}: too wide"
+                assert line["top"] >= code["y2"] and marks["y"] - 30 >= code["y2"], f"{where}: over the key's code"
+            box, address = layout["addressText"], drawn[-2]
+            assert box["x1"] <= address["left"] and address["right"] <= box["x2"] - 12 + 0.5, \
+                f"{where}: the address is too wide"
+            assert ("Arial Narrow" in address["font"]) == (kind != "segwit"), f"{where}: lettering of the address"
 
 
 def test_bills_with_a_backup_key_are_told_apart(site):
@@ -1853,7 +1850,7 @@ def test_bills_with_a_backup_key_are_told_apart(site):
                                           "all => all.map(p => [p.getAttribute('transform'), p.getAttribute('d')])")
 
         page.goto(f"{site.base}/")
-        keys = page.evaluate("() => SEGWIT_BACKUP_MARK.keys")  # the sweep page repeats its numbers
+        keys = page.evaluate("() => KEY_SHAPE")  # the sweep page repeats its numbers
         shank, bow = keys["shank"], keys["bow"]
         join = round(bow["x"] + (bow["radius"] ** 2 - shank ** 2) ** 0.5, 2)
         for (transform, d), key in zip(paths, keys["pair"]):
@@ -2325,7 +2322,7 @@ def test_backup_key_question_by_keyboard(site, network):
         assert focused(page, ".new-btn"), "the focus did not go back"
 
 
-PICTURE = "**/assets/bill_template.png"
+PICTURE = "**/assets/bills/genesis.png"
 NO_PICTURE = ("Generation failed: The bill picture could not be loaded, so no wallet was made. "
               "Check your connection and try again.")
 
@@ -2487,7 +2484,7 @@ def test_failed_picture_makes_no_wallet(site):
         expect_failure(site, page, lambda: page.click("#generateBtn"))
         # Chrome logs each failed load: the one with the page and the one by the click.
         logged = [p for p in site.problems if p.startswith("console error at")
-                  and "/assets/bill_template.png: " in p and "503" in p]
+                  and "/assets/bills/genesis.png: " in p and "503" in p]
         assert len(logged) == 2, f"{len(logged)} failed loads, expected 2"
         for problem in logged:
             site.problems.remove(problem)
@@ -2598,32 +2595,193 @@ def test_filled_buttons_have_readable_text(site):
 
 
 def test_taproot_address_keeps_a_margin_on_the_bill(site):
-    """The widest and narrowest letters an address can have, and made ones, on the drawn canvas."""
-    band = 801  # ADDRESS_TEXT_BOX of js/bill_generator.js
+    """The widest and narrowest letters an address can have, and made ones, on the drawn canvas of each design."""
     with site.page() as page:
         page.goto(f"{site.base}/")
-        margins = page.evaluate("""wif => {
-            const drawn = [];
-            const original = CanvasRenderingContext2D.prototype.fillText;
-            const addresses = ['bc1p' + 'm'.repeat(58), 'bc1p' + 'w'.repeat(58), 'bcrt1p' + 'm'.repeat(58),
-                               'bc1p' + 'l'.repeat(58)];
-            for (const network of ['mainnet', 'testnet4', 'regtest'])
-                for (let i = 0; i < 3; i++)
-                    addresses.push(BitcoinCrypto.generateTaprootAddress(network, false).address);
-            CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
-                if (addresses.includes(text)) drawn.push([rest[0], this.measureText(text).width]);
-                return original.call(this, text, ...rest);
-            };
-            for (const address of addresses)
-                BillGenerator.generateBillOnCanvas(document.createElement('canvas'),
-                    document.createElement('canvas'), address, wif, 'taproot', false, 'mainnet');
-            CanvasRenderingContext2D.prototype.fillText = original;
-            return drawn;
-        }""", WIF_1)
-        assert len(margins) == 13, f"{len(margins)} addresses drawn"
-        for left, width in margins:
-            assert left - 348 >= 12 and 348 + band - (left + width) >= 12, \
-                f"margins of {left - 348:.1f} and {348 + band - left - width:.1f} px"
+        for design in DESIGNS:
+            box, drawn = page.evaluate("""([wif, design]) => {
+                const drawn = [];
+                const original = CanvasRenderingContext2D.prototype.fillText;
+                const addresses = ['bc1p' + 'm'.repeat(58), 'bc1p' + 'w'.repeat(58), 'bcrt1p' + 'm'.repeat(58),
+                                   'bc1p' + 'l'.repeat(58)];
+                for (const network of ['mainnet', 'testnet4', 'regtest'])
+                    for (let i = 0; i < 3; i++)
+                        addresses.push(BitcoinCrypto.generateTaprootAddress(network, false).address);
+                CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
+                    if (addresses.includes(text)) drawn.push([rest[0], this.measureText(text).width]);
+                    return original.call(this, text, ...rest);
+                };
+                for (const address of addresses)
+                    BillGenerator.generateBillOnCanvas(document.createElement('canvas'),
+                        document.createElement('canvas'), address, wif, 'taproot', false, 'mainnet', design);
+                CanvasRenderingContext2D.prototype.fillText = original;
+                return [BillGenerator.LAYOUTS[design].addressText, drawn];
+            }""", [WIF_1, design])
+            assert len(drawn) == 13, f"{design}: {len(drawn)} addresses drawn"
+            for left, width in drawn:
+                before, after = left - box["x1"], box["x2"] - (left + width)
+                # A left-aligned line begins where its box does: the picture keeps the room before it.
+                ok = abs(before) < 0.5 if box["align"] == "left" else before >= 12
+                assert ok and after >= 12, f"{design}: margins of {before:.1f} and {after:.1f} px"
+
+
+# ── The choice of a bill design ─────────────────────────────────────────────
+
+# Written here again on purpose: ids and names are part of the page.
+DESIGNS = {"genesis": "Genesis note", "cypherpunk": "Cypherpunk banknote", "terminal": "Terminal"}
+
+
+def choose(page, design):
+    page.get_by_role("radio", name=DESIGNS[design], exact=True).check()
+
+
+def chosen(page):
+    return page.eval_on_selector_all('input[name="billDesign"]', "all => all.filter(r => r.checked).map(r => r.value)")
+
+
+def pictures_asked(site):
+    """The big pictures the static host was asked for, in order"""
+    return [pathlib.PurePosixPath(t).stem for t in site.served if re.search(r"/assets/bills/\w+\.png", t)]
+
+
+def test_genesis_is_chosen_and_only_its_picture_is_loaded(site):
+    with site.page() as page:
+        open_watched(page, site)
+        page.wait_for_load_state("networkidle")
+        assert chosen(page) == ["genesis"], "Genesis note is not the choice at first"
+        offered = page.evaluate("() => [BillGenerator.DESIGNS.map(d => [d.id, d.name]), BillGenerator.DEFAULT_DESIGN]")
+        assert offered == [[[i, n] for i, n in DESIGNS.items()], "genesis"], "the page offers other designs"
+        assert page.get_by_role("group", name="Bill Design").get_by_role("radio").count() == 3
+        cards = page.eval_on_selector_all(".design-card", """all => all.map(c => [c.querySelector('input').value,
+            c.innerText.trim(), c.querySelector('img').getAttribute('src'), c.querySelector('img').naturalWidth])""")
+        assert cards == [[i, n, f"assets/bills/{i}-small.jpg", 640] for i, n in DESIGNS.items()], f"cards: {cards}"
+        assert pictures_asked(site) == ["genesis"], f"pictures loaded with the page: {pictures_asked(site)}"
+
+
+def test_each_design_draws_its_own_bill(site):
+    """Its picture is asked for at the choice, once. A bill that is shown stays, and no key is made by a choice."""
+    with site.page() as page:
+        open_watched(page, site)
+        for n, design in enumerate(("cypherpunk", "terminal", "genesis"), 1):
+            shown = page.get_attribute("#billImage", "src")
+            made = page.evaluate("() => window.__made.length")
+            if design != "genesis":
+                with page.expect_response(f"**/assets/bills/{design}.png"):
+                    choose(page, design)
+            else:
+                choose(page, design)
+            assert page.evaluate("() => window.__made.length") == made, f"{design}: the choice made a key"
+            assert page.get_attribute("#billImage", "src") == shown, f"{design}: the choice changed the bill"
+            make(page)
+            drawn = page.evaluate("() => window.__designs")
+            assert len(drawn) == n and drawn[-1] == [design, f"bills/{design}.png"], f"{design}: drawn as {drawn[-1]}"
+        assert pictures_asked(site) == ["genesis", "cypherpunk", "terminal"], "a picture was loaded twice"
+
+
+def test_another_design_leaves_the_shown_bill_alone(site):
+    """A line that is always there says so: the choice is for the next bill."""
+    shown = """() => [document.getElementById('billImage').src, document.getElementById('walletDetails').innerHTML,
+        window.__made.length, window.__bills.length]"""
+    with site.page() as page:
+        open_watched(page, site)
+        note = page.get_by_text("Applies to the next bill you make.", exact=True)
+        assert note.is_visible(), "the line is not there at first"
+        group = page.get_by_role("group", name="Bill Design")
+        assert group.get_attribute("aria-describedby") == note.get_attribute("id"), "the line is not tied to the group"
+        ratio = contrast_of(page, ".design-note")
+        assert ratio >= 4.5, f"the line: {ratio:.2f}"
+        place = "n => { const r = n.getBoundingClientRect(); return [r.left, r.top + scrollY, r.width, r.height]; }"
+        before = note.evaluate(place)  # on the page: it scrolls to the new bill
+        make(page)
+        bill = page.evaluate(shown)
+        for design in ("terminal", "cypherpunk"):
+            with page.expect_response(f"**/assets/bills/{design}.png"):
+                choose(page, design)
+            page.wait_for_load_state("networkidle")
+            assert page.evaluate(shown) == bill, f"{design}: the bill, its details or the keys changed"
+        assert note.evaluate(place) == before, "the line moved"
+
+
+def test_design_is_chosen_by_keyboard(site):
+    with site.page() as page:
+        open_watched(page, site)
+        page.focus('.nav-links a[href="donate.html"]')
+        page.keyboard.press("Tab")
+        assert focused(page, 'input[value="genesis"]'), "Tab does not go to the chosen design"
+        for key, design in (("ArrowRight", "cypherpunk"), ("ArrowRight", "terminal"), ("ArrowLeft", "cypherpunk")):
+            page.keyboard.press(key)
+            assert chosen(page) == [design] and focused(page, f'input[value="{design}"]'), f"{key}: not {design}"
+            rings = page.eval_on_selector_all(".design-card", "all => all.map(c => getComputedStyle(c).outlineStyle)")
+            assert rings == ["solid" if d == design else "none" for d in DESIGNS], f"{design}: no focus ring"
+        make(page)
+        assert page.evaluate("() => window.__designs") == [["cypherpunk", "bills/cypherpunk.png"]]
+        assert pictures_asked(site) == ["genesis", "cypherpunk", "terminal"]
+
+
+def test_design_is_that_at_the_click(site):
+    with site.page() as page:
+        held = []
+        page.route("**/assets/bills/terminal.png", lambda route: held.append(route))
+        open_watched(page, site)
+        choose(page, "terminal")
+        page.click("#generateBtn")
+        choose(page, "cypherpunk")
+        wait_until_held(page, held)
+        assert_waiting(page)
+        held[0].continue_()
+        page.wait_for_selector("#results.visible")
+        assert page.evaluate("() => window.__designs") == [["terminal", "bills/terminal.png"]]
+
+
+def test_failed_picture_of_a_chosen_design_makes_no_wallet(site):
+    with site.page() as page:
+        broken = [True]
+        page.route("**/assets/bills/cypherpunk.png", lambda route:
+                   route.fulfill(status=503) if broken[0] else route.continue_())
+        open_watched(page, site)
+        with page.expect_response("**/assets/bills/cypherpunk.png"):
+            choose(page, "cypherpunk")
+        expect_failure(site, page, lambda: page.click("#generateBtn"))
+        # Chrome logs each failed load: the one at the choice and the one by the click.
+        logged = [p for p in site.problems if p.startswith("console error at")
+                  and "/assets/bills/cypherpunk.png: " in p and "503" in p]
+        assert len(logged) == 2, f"{len(logged)} failed loads, expected 2"
+        for problem in logged:
+            site.problems.remove(problem)
+
+        broken[0] = False
+        make(page)
+        assert page.evaluate("() => window.__designs") == [["cypherpunk", "bills/cypherpunk.png"]]
+
+
+def test_designs_stand_in_one_row(site):
+    """Three beside each other, big enough to press, names whole, and nothing moves when the thumbnails arrive."""
+    for width in (360, 390, 820, 1280):
+        with site.page() as page:
+            page.set_viewport_size({"width": width, "height": 800})
+            held = []
+            page.route("**/assets/bills/*-small.jpg", lambda route: held.append(route))
+            page.goto(f"{site.base}/", wait_until="domcontentloaded")
+            wait_until_held(page, held, 3)
+            before = page.locator("#generateBtn").bounding_box()["y"]
+            for route in held:
+                route.continue_()
+            page.wait_for_load_state("load")
+            assert page.locator("#generateBtn").bounding_box()["y"] == before, f"{width}: the page moved"
+            boxes = [card.bounding_box() for card in page.locator(".design-card").all()]
+            assert len(boxes) == 3 and len({(b["y"], b["height"]) for b in boxes}) == 1, f"{width}: not one row"
+            assert all(a["x"] + a["width"] <= b["x"] for a, b in zip(boxes, boxes[1:])), f"{width}: they overlap"
+            assert all(b["height"] >= 44 and b["width"] >= 44 for b in boxes), f"{width}: too small to press"
+            assert boxes[0]["x"] >= 0 and boxes[2]["x"] + boxes[2]["width"] <= width, f"{width}: off the screen"
+            assert page.evaluate("() => document.documentElement.scrollWidth") <= width, f"{width}: overflows"
+            clipped = page.eval_on_selector_all(".design-card span", """all => all.filter(s => {
+                const text = document.createRange();
+                text.selectNodeContents(s);
+                const card = s.closest('label').getBoundingClientRect();
+                const rects = [...text.getClientRects()];
+                return rects.length > 2 || rects.some(r => r.left < card.left || r.right > card.right);
+            }).map(s => s.textContent)""")
+            assert not clipped, f"{width}: names cut or on more than two lines: {clipped}"
 
 
 def test_fee_and_tip_controls_are_big_enough_for_a_thumb(site):
@@ -2749,6 +2907,13 @@ TESTS = [
     test_network_option_removed_during_the_wait,
     test_failed_picture_makes_no_wallet,
     test_picture_that_never_arrives,
+    test_genesis_is_chosen_and_only_its_picture_is_loaded,
+    test_each_design_draws_its_own_bill,
+    test_another_design_leaves_the_shown_bill_alone,
+    test_design_is_chosen_by_keyboard,
+    test_design_is_that_at_the_click,
+    test_failed_picture_of_a_chosen_design_makes_no_wallet,
+    test_designs_stand_in_one_row,
 ]
 
 

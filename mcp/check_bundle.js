@@ -9,6 +9,7 @@ const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { main: platformPackages, filesIn, compare, PLATFORMS } = require('./platform_packages.js');
+const { DESIGNS } = require('../js/bill_generator.js');
 
 const ROOT = path.resolve(__dirname, '..');
 const OWN_FILES = {
@@ -18,7 +19,7 @@ const OWN_FILES = {
     'js/bitcoin_crypto.js': 'js/bitcoin_crypto.js',
     'js/qr_generator.js': 'js/qr_generator.js',
     'js/bill_generator.js': 'js/bill_generator.js',
-    'assets/bill_template.png': 'assets/bill_template.png',
+    ...Object.fromEntries(DESIGNS.map(({ picture }) => [picture, picture])),
 };
 
 const [file, folder] = process.argv.slice(2);

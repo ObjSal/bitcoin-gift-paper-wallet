@@ -25,6 +25,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 const { createCanvas, loadImage } = require(
     path.join(PROJECT_ROOT, 'mcp', 'node_modules', '@napi-rs', 'canvas'));
 const BitcoinCrypto = require(path.join(PROJECT_ROOT, 'js', 'bitcoin_crypto.js'));
+const { LAYOUTS, DESIGNS } = require(path.join(PROJECT_ROOT, 'js', 'bill_generator.js'));
 const jsQR = require(path.join(__dirname, 'vendor', 'jsQR.js'));
 // MCP_BUNDLE_DIR: test an unpacked .mcpb instead. It saves bills in the home folder, so that gets an empty one.
 const BUNDLE_DIR   = process.env.MCP_BUNDLE_DIR;
@@ -36,7 +37,7 @@ if (BUNDLE_DIR) {
 const MOCK_MEMPOOL = path.join(__dirname, 'mocks', 'mock_mempool.js');
 
 // Guards against tests silently not running. Update when adding or removing one.
-const EXPECTED_TESTS = 40;
+const EXPECTED_TESTS = 42;
 
 const MANIFEST_PATH = path.join(PROJECT_ROOT, 'mcp', 'manifest.json');
 const MANIFEST_VERSION = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')).version;
@@ -66,7 +67,8 @@ function callToolJSON(client, name, args) {
 }
 
 // The text of the QR code in a part of a bill, or null. Enlarged too: small codes are hard to read.
-async function readBillCode(file, x, y, w, h) {
+async function readBillCode(file, { x1: x, y1: y, x2, y2 }) {
+    const w = x2 - x, h = y2 - y;
     const bill = await loadImage(file);
     for (const scale of [1, 2, 3]) {
         const ctx = createCanvas(w * scale, h * scale).getContext('2d');
@@ -115,15 +117,15 @@ async function withFixedClock(test, env = {}) {
 }
 
 // Makes a bill and keeps the bytes of its two files as they are right after the call.
-async function makeBill(client, type) {
+async function makeBill(client, type, options = {}) {
     const r = await callToolJSON(client,
         type === 'segwit' ? 'generate_segwit_wallet' : 'generate_taproot_wallet',
-        { network: 'mainnet', ...(type !== 'segwit' && { backup_key: type === 'taproot_tweaked' }) });
+        { network: 'mainnet', ...(type !== 'segwit' && { backup_key: type === 'taproot_tweaked' }), ...options });
     return { r, type, png: fs.readFileSync(r.bill_image), json: fs.readFileSync(r.metadata_json) };
 }
 
 // The bills have exactly these names, each picture belongs to its JSON, and no file has changed.
-async function checkBills(bills, names) {
+async function checkBills(bills, names, design = 'genesis') {
     const made = bills.map(b => path.basename(b.r.bill_image, '.png')).sort();
     assert(JSON.stringify(made) === JSON.stringify([...names].sort()), `names: ${made.join(', ')}`);
     for (const { r, type, png, json } of bills) {
@@ -132,8 +134,9 @@ async function checkBills(bills, names) {
         assert(fs.readFileSync(r.bill_image).equals(png), `${name}: the picture was overwritten`);
         assert(fs.readFileSync(r.metadata_json).equals(json), `${name}: the JSON was overwritten`);
         const meta = JSON.parse(json);
-        const address = await readBillCode(r.bill_image, 35, 469, 284, 283);
-        const link = await readBillCode(r.bill_image, 1525, 40, 283, 284);
+        const address = await readBillCode(r.bill_image, LAYOUTS[design].addressQr);
+        const link = await readBillCode(r.bill_image, LAYOUTS[design].privkeyQr);
+        assert(meta.design === design, `${name}: the JSON names another design`);
         const key = new URLSearchParams((link || '').split('#')[1]).get('wif');
         assert(address && address === meta.address.toUpperCase(), `${name}: picture and JSON have other addresses`);
         // A message never shows the key.
@@ -182,6 +185,93 @@ async function testBillNames() {
         pass('bills made at the same time get names of their own (2 servers, 12 bills)');
     } catch (e) { fail('bills made at the same time', e.message); }
     removeFixedTimeFiles();
+
+    // ── test_designs ─────────────────────────────────────────────────────
+    try {
+        await withFixedClock(async client => {
+            const { tools } = await client.listTools();
+            for (const name of ['generate_segwit_wallet', 'generate_taproot_wallet']) {
+                const { design } = tools.find(t => t.name === name).inputSchema.properties;
+                assert(design.enum.join() === 'genesis,cypherpunk,terminal' && design.default === 'genesis',
+                    `${name} offers other designs`);
+                for (const wrong of ['Genesis', 'toString', '', 5]) {
+                    const error = await client.callTool({ name, arguments: { design: wrong } }).then(
+                        r => { assert(r.isError, `${name} took an unknown design`); return r.content[0].text; }, e => e.message);
+                    assert(error.includes('Unknown design') && error.includes('No wallet was made'), 'another error');
+                }
+            }
+            assert(fixedTimeFiles().length === 0, 'an unknown design left a file');
+            const looks = new Set();
+            for (const { id, picture } of DESIGNS) {
+                const bill = await makeBill(client, 'taproot_tweaked', { design: id });
+                await checkBills([bill, await makeBill(client, 'segwit', { design: id })],
+                    [...billNames('taproot', 1, 1), ...billNames('segwit', 1, 1)], id);
+                // The figure is that of the picture.
+                const pixels = async file => {
+                    const ctx = createCanvas(300, 300).getContext('2d');
+                    ctx.drawImage(await loadImage(file), 770, 200, 300, 300, 0, 0, 300, 300);
+                    return Buffer.from(ctx.getImageData(0, 0, 300, 300).data);
+                };
+                const look = await pixels(bill.r.bill_image);
+                assert(look.equals(await pixels(path.join(PROJECT_ROOT, picture))), `${id}: another picture`);
+                looks.add(look.toString('latin1'));
+                removeFixedTimeFiles();
+            }
+            assert(looks.size === 3, 'two designs look the same');
+        });
+        pass('each design is drawn, and an unknown one makes no wallet');
+    } catch (e) { fail('designs', e.message); }
+    removeFixedTimeFiles();
+
+    // ── test_missing_picture ─────────────────────────────────────────────
+    // A copy of the server that lacks one picture, and writes down each key that it makes.
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-copy-'));
+    try {
+        const root = path.dirname(path.dirname(SERVER_PATH));
+        const modules = [path.join(path.dirname(SERVER_PATH), 'node_modules'), path.join(root, 'node_modules')]
+            .find(folder => fs.existsSync(folder));
+        fs.symlinkSync(modules, path.join(copy, 'node_modules'), 'junction');
+        for (const folder of ['js', path.join('assets', 'bills')]) {
+            fs.cpSync(path.join(root, folder), path.join(copy, folder), { recursive: true });
+        }
+        fs.mkdirSync(path.join(copy, 'mcp'));
+        const server = path.join(copy, 'mcp', 'mcp_server.js');
+        fs.copyFileSync(SERVER_PATH, server);
+        fs.copyFileSync(MANIFEST_PATH, path.join(copy, 'mcp', 'manifest.json'));
+        fs.unlinkSync(path.join(copy, 'assets', 'bills', 'terminal.png'));
+        const log = path.join(copy, 'keys');
+        fs.writeFileSync(log, '');
+        fs.appendFileSync(path.join(copy, 'js', 'bitcoin_crypto.js'), `
+            for (const name of ['generateSegwitAddress', 'generateSegwitBackupAddress', 'generateTaprootAddress']) {
+                const make = module.exports[name];
+                module.exports[name] = (...args) => {
+                    require('fs').appendFileSync(process.env.TEST_KEY_LOG, name + ' ');
+                    return make(...args);
+                };
+            }`);
+        const client = new Client({ name: 'picture-test', version: '1.0.0' });
+        await client.connect(new StdioClientTransport({
+            command: 'node', args: [server], cwd: copy, env: { ...process.env, TEST_KEY_LOG: log },
+        }));
+        try {
+            const kinds = [['generate_segwit_wallet', false], ['generate_segwit_wallet', true],
+                ['generate_taproot_wallet', false], ['generate_taproot_wallet', true]];
+            const files = () => fs.readdirSync(path.join(copy, 'generated-bills'));
+            for (const [name, backup_key] of kinds) {
+                const error = await client.callTool({ name, arguments: { backup_key, design: 'terminal' } }).then(
+                    r => { assert(r.isError, `${name}: no error`); return r.content[0].text; }, e => e.message);
+                assert(error.includes('No wallet was made'), `${name}: another error`);
+            }
+            assert(fs.readFileSync(log, 'utf8') === '', 'a key was made without a picture');
+            assert(files().length === 0, 'a file was made without a picture');
+            // The log does see keys, and the other pictures still work.
+            for (const [name, backup_key] of kinds) await callToolJSON(client, name, { backup_key });
+            assert(fs.readFileSync(log, 'utf8').trim().split(' ').length === 4, 'not one key for each bill');
+            assert(files().length === 8, 'not two files for each bill');
+        } finally { await client.close(); }
+        pass('a missing picture makes no key and no file');
+    } catch (e) { fail('a missing picture', e.message); }
+    fs.rmSync(copy, { recursive: true, force: true });
 
     // ── test_lone_files ──────────────────────────────────────────────────
     try {
@@ -459,7 +549,7 @@ async function testBackupKeyBills() {
             for (const network of ['mainnet', 'testnet4', 'regtest']) {
                 const { r, view } = await generate(client, { network, backup_key: true });
                 const text = fs.readFileSync(r.metadata_json, 'utf8');
-                const { generated_at, private_key_wif, public_key_hex, has_backup_key, ...rest } = JSON.parse(text);
+                const { generated_at, private_key_wif, public_key_hex, has_backup_key, design, ...rest } = JSON.parse(text);
                 // No message shows a key.
                 const key = BitcoinCrypto.segwitBackupKeyFromWif(private_key_wif, network);
                 const bill = BitcoinCrypto.deriveSegwitBackupFromBillKey(key, network);
@@ -468,7 +558,7 @@ async function testBackupKeyBills() {
                 const read = BitcoinCrypto.readSegwitBackupFile(JSON.parse(text));
                 assert(read.address === r.address && read.network === network, `${network}: the site reads another bill`);
                 assert(toHex(read.backupPrivkey) === toHex(bill.backupPrivkey), `${network}: another backup key`);
-                // The same fields as the file of the site, and three more.
+                // The same fields as the file of the site, and five more.
                 assert(JSON.stringify(rest) === JSON.stringify(
                     BitcoinCrypto.buildSegwitBackupFile(bill.backupPrivkey, bill.billPubkey, network)),
                 `${network}: not the fields of the site's file`);
@@ -479,9 +569,9 @@ async function testBackupKeyBills() {
                     && /never give the backup key/.test(r.note), `${network}: the note does not warn`);
                 assert(view.addressType === 'SegWit (backup key)' && view.address === r.address, `${network}: wrong viewer`);
 
-                assert(await readBillCode(r.bill_image, 35, 469, 284, 283) === r.address.toUpperCase(),
+                assert(await readBillCode(r.bill_image, LAYOUTS.genesis.addressQr) === r.address.toUpperCase(),
                     `${network}: the address code is not readable or has another text`);
-                assert(await readBillCode(r.bill_image, 1525, 40, 283, 284) ===
+                assert(await readBillCode(r.bill_image, LAYOUTS.genesis.privkeyQr) ===
                     'https://byteapps.com/bitcoin-gift-paper-wallet/sweep.html#' +
                     new URLSearchParams({ wif: private_key_wif, network, type: 'segwit_backup' }),
                 `${network}: the private key code is not readable or has another text`);
@@ -1144,9 +1234,9 @@ async function main() {
             const url = 'https://byteapps.com/bitcoin-gift-paper-wallet/sweep.html#' +
                 new URLSearchParams({ wif: r.private_key_wif, network: 'mainnet', type });
             // The boxes of js/bill_generator.js. A message never shows the key.
-            assert(await readBillCode(r.bill_image, 35, 469, 284, 283) === r.address.toUpperCase(),
+            assert(await readBillCode(r.bill_image, LAYOUTS.genesis.addressQr) === r.address.toUpperCase(),
                 `${type}: the address code is not readable or has another text`);
-            assert(await readBillCode(r.bill_image, 1525, 40, 283, 284) === url,
+            assert(await readBillCode(r.bill_image, LAYOUTS.genesis.privkeyQr) === url,
                 `${type}: the private key code is not readable or has another text`);
         }
         pass('bill QR codes read back (3 types)');
@@ -1159,8 +1249,8 @@ async function main() {
             ['taproot_tweaked', 'generate_taproot_wallet', { backup_key: true }]]) {
             const r = await callToolJSON(client, tool, { network: 'mainnet', open_preview: false, ...args });
             generatedFiles.push(r.bill_image, r.metadata_json);
-            const address = await readBillCode(r.bill_image, 35, 469, 284, 283);
-            const link = await readBillCode(r.bill_image, 1525, 40, 283, 284);
+            const address = await readBillCode(r.bill_image, LAYOUTS.genesis.addressQr);
+            const link = await readBillCode(r.bill_image, LAYOUTS.genesis.privkeyQr);
             const meta = JSON.parse(fs.readFileSync(r.metadata_json, 'utf8'));
             // A message never shows the key. This server puts a link into the code.
             assert(address, `${type}: the address code is not readable`);

@@ -25,7 +25,7 @@ fs.writeFileSync('$SCRIPT_DIR/package.json', JSON.stringify(pkg, null, 2) + '\n'
 
 echo "==> Cleaning previous build..."
 rm -rf "$BUILD_DIR"
-mkdir -p "$BUILD_DIR/server" "$BUILD_DIR/js" "$BUILD_DIR/assets"
+mkdir -p "$BUILD_DIR/server" "$BUILD_DIR/js" "$BUILD_DIR/assets/bills"
 
 echo "==> Copying manifest and package files..."
 cp "$SCRIPT_DIR/manifest.json" "$BUILD_DIR/"
@@ -41,7 +41,7 @@ cp "$PROJECT_ROOT/js/qr_generator.js" "$BUILD_DIR/js/"
 cp "$PROJECT_ROOT/js/bill_generator.js" "$BUILD_DIR/js/"
 
 echo "==> Copying assets..."
-cp "$PROJECT_ROOT/assets/bill_template.png" "$BUILD_DIR/assets/"
+cp "$PROJECT_ROOT"/assets/bills/{genesis,cypherpunk,terminal}.png "$BUILD_DIR/assets/bills/"
 
 echo "==> Installing production dependencies, exactly as in package-lock.json..."
 (cd "$BUILD_DIR" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund 2>&1 | tail -3)

@@ -312,7 +312,7 @@ def press_generate(person, kind="segwit_backup", network=None, button="#generate
     page, network = person.page, network or person.network
     page.evaluate("() => { window.__texts.length = 0; }")
     page.click(button)
-    page.wait_for_function("() => window.__texts.length > 3")
+    page.wait_for_function("() => window.__texts.length > 2")
     page.wait_for_selector("#generateBtn:not([disabled])")
 
     picture_name, png = press_download(page, "Download Bill")

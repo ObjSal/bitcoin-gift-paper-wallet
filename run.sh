@@ -9,9 +9,9 @@ if ! command -v python3 &>/dev/null; then
     exit 1
 fi
 
-# Check template image
-if [ ! -f "assets/bill_template.png" ]; then
-    echo "ERROR: assets/bill_template.png not found in $(pwd)"
+# Check a picture of a bill
+if [ ! -f "assets/bills/genesis.png" ]; then
+    echo "ERROR: assets/bills/genesis.png not found in $(pwd)"
     echo "Make sure to run this from the bitcoin-gift-paper-wallet directory."
     exit 1
 fi

@@ -4,6 +4,7 @@
 - every version 1 to 20, at 4 levels, in 2 modes, from js/qr_generator.js
 - each of those codes, module by module, against digests of an independent encoder
 - the two codes cropped from finished bills that a click on the real page makes
+- the two codes, the texts and the mark of a backup key on a bill of every design and type
 - the codes for donations: on the page and in the picture of the README
 
 Every key is made for the run and used for nothing else. Messages never show one.
@@ -18,12 +19,13 @@ import http.server
 import io
 import json
 import pathlib
+import re
 import sys
 import threading
 import traceback
 from urllib.parse import urlencode
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -31,10 +33,11 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from bitcoin_crypto import generate_segwit_address  # noqa: E402
-from qr_reader import ADDRESS_QR_BOX, PRIVKEY_QR_BOX, read_qr_code, read_qr_codes  # noqa: E402
+from qr_reader import (  # noqa: E402
+    ADDRESS_QR_BOX, BOXES, DEFAULT_DESIGN, LAYOUTS, PRIVKEY_QR_BOX, read_qr_code, read_qr_codes)
 
 # Guards against tests silently not running. Update when adding or removing one.
-EXPECTED_TESTS = 8
+EXPECTED_TESTS = 14
 
 # Made by tests/fixtures/make_qr_digests.py with the "qrcode" package, not needed here.
 DIGESTS = ROOT / "tests" / "fixtures" / "qr_digests.json"
@@ -250,12 +253,255 @@ def test_js_bills_give_back_url_and_address(page, base):
 def test_an_address_where_case_matters_stays_as_it_is(page, _base):
     wif = generate_segwit_address()["private_key_wif"]
     bill = from_data_url(page.evaluate("""async ([address, wif]) => {
-        const template = new Image();
-        template.src = 'assets/bill_template.png';
-        await template.decode();
+        const template = await BillGenerator.loadBillTemplate();
         return BillGenerator.generateBillDataURL(template, address, wif, 'segwit', false, 'mainnet');
     }""", [LEGACY_ADDRESS, wif]))
     assert read_qr_code(bill.crop(ADDRESS_QR_BOX)) == LEGACY_ADDRESS, "address code changed"
+
+
+# ── Every design ─────────────────────────────────────────────────────────────
+
+KINDS = ("segwit", "taproot", "taproot_tweaked", "segwit_backup")
+# Wider and longer than any real one
+WIDEST = {"segwit": ("bcrt1q" + "w" * 38, "K" + "W" * 51), "taproot": ("bcrt1p" + "8x7" * 4 + "m" * 46, "c" + "m" * 51),
+          "taproot_tweaked": ("bcrt1p" + "w" * 58, "K" + "W" * 51),
+          "segwit_backup": ("bcrt1q" + "m" * 58, "K" + "W" * 51)}
+
+# Draws one bill of each [design, kind, address, key], and notes what is put on the canvas and where.
+# Without an address, a wallet is made for the run.
+DRAW = """async bills => {
+    const proto = CanvasRenderingContext2D.prototype, { fillText, fillRect, fill } = proto;
+    const pictures = {}, drawn = [];
+    for (const { id, picture } of BillGenerator.DESIGNS) pictures[id] = await BillGenerator.loadBillTemplate(picture);
+    const hex = text => Uint8Array.from(text.match(/../g), b => parseInt(b, 16));
+    let now;
+    proto.fillText = function (text, x, y) {
+        const m = this.measureText(text);
+        const width = letters => this.measureText(letters).width;
+        now.texts.push({ text, joined: Math.abs(width('8x7') - width('8') - width('x') - width('7')) > 0.5,
+            box: [x - m.actualBoundingBoxLeft, y - m.actualBoundingBoxAscent,
+            x + m.actualBoundingBoxRight, y + m.actualBoundingBoxDescent] });
+        fillText.call(this, text, x, y);
+    };
+    proto.fillRect = function (x, y, w, h) {
+        if (this.fillStyle === '#000000') now.modules.push([x, y, x + w, y + h]);
+        else if (this.fillStyle !== 'rgba(0, 0, 0, 0)') now.painted++;
+        fillRect.call(this, x, y, w, h);
+    };
+    proto.fill = function (...args) {
+        const { e, f } = this.getTransform();
+        now.keys.push([e, f, this.fillStyle]);
+        fill.apply(this, args);
+    };
+    try {
+        for (let [design, kind, address, wif] of bills) {
+            const tweaked = kind === 'taproot_tweaked', type = tweaked ? 'taproot' : kind;
+            if (!address) {
+                const wallet = kind === 'segwit' ? BitcoinCrypto.generateSegwitAddress('mainnet')
+                    : kind === 'segwit_backup' ? BitcoinCrypto.generateSegwitBackupAddress('mainnet')
+                    : BitcoinCrypto.generateTaprootAddress('mainnet', tweaked);
+                address = wallet.address;
+                wif = tweaked ? BitcoinCrypto.privateKeyToWif(hex(wallet.tweaked_private_key_hex), true, 'mainnet')
+                    : wallet.private_key_wif;
+            }
+            now = { design, kind, address, wif, texts: [], modules: [], keys: [], painted: 0 };
+            now.picture = BillGenerator.generateBillDataURL(
+                pictures[design], address, wif, type, tweaked, 'mainnet', design);
+            drawn.push(now);
+        }
+    } finally { Object.assign(proto, { fillText, fillRect, fill }); }
+    return drawn;
+}"""
+
+
+def inside(inner, outer, edge=0):
+    """Within the box, up to half a pixel for the smooth edges of letters"""
+    return (inner[0] >= outer[0] + edge - 0.5 and inner[1] >= outer[1] + edge - 0.5
+            and inner[2] <= outer[2] - edge + 0.5 and inner[3] <= outer[3] - edge + 0.5)
+
+
+def apart(a, b):
+    return a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+
+
+def drawing_problems(bill, base):
+    """What is wrong on a bill, without its key"""
+    boxes, kind, texts = BOXES[bill["design"]], bill["kind"], bill["texts"]
+    url = f"{base}/sweep.html#" + urlencode({"wif": bill["wif"], "network": "mainnet", "type": kind})
+    picture = from_data_url(bill["picture"])
+    problems = []
+    for name, box, expected in (("address", "addressQr", bill["address"].upper()), ("key", "privkeyQr", url)):
+        if read_qr_code(picture.crop(boxes[box])) != expected:
+            problems.append(f"{name} code: not readable or another text")
+        modules = [m for m in bill["modules"] if inside(m, boxes[box])]
+        size = min(m[2] - m[0] for m in modules)
+        if not all(inside(m, boxes[box], 3 * size) for m in modules):
+            problems.append(f"{name} code: less than 3 light modules around it")
+    if len(bill["modules"]) != sum(inside(m, boxes[b]) for m in bill["modules"] for b in ("addressQr", "privkeyQr")):
+        problems.append("a module outside the two boxes")
+    if bill["painted"]:
+        problems.append("something is painted over the picture")
+
+    tweaked, backup = kind == "taproot_tweaked", kind == "segwit_backup"
+    expected = (["(tweaked)"] * tweaked + ["collect.byteapps.com"] * backup + [bill["wif"]]
+                + [" (tweaked)"] * tweaked + [bill["address"]])
+    if [t["text"] for t in texts[:-1]] != expected or not re.fullmatch(
+            r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", texts[-1]["text"]):
+        return problems + ["other texts than expected"]
+    if any(t["joined"] for t in texts):
+        problems.append("the font shows 8x7 as a multiplication")
+    places = [t["box"] for t in texts]
+    address, key = places[-2], places[expected.index(bill["wif"])]
+    if not inside(address, boxes["addressText"]):
+        problems.append("the address leaves its box")
+    if not inside(key, boxes["keyText"]):
+        problems.append("the key leaves its box")
+    if tweaked:
+        if not inside(places[2], boxes["keyText"]) or not places[2][0] >= key[2]:
+            problems.append("(tweaked) is not right after the key")
+        if not inside(places[0], boxes["privkeyQr"]) or not all(apart(places[0], m) for m in bill["modules"]):
+            problems.append("(tweaked) is over the key's code or leaves its plate")
+    if len(bill["keys"]) != 2 * backup:
+        problems.append("the mark of a backup key is missing or wrong")
+    line = LAYOUTS[bill["design"]]["backupAddress"]
+    if backup and not inside(places[0], (line["x1"], line["baseline"] - line["size"], line["x2"], line["baseline"] + 8)):
+        problems.append("the address to collect at leaves its place")
+    for i, place in enumerate(places):
+        others = places[:i] + list(boxes.values()) if i == len(places) - 1 else places[:i]
+        if not inside(place, (0, 0, 1843, 784)) or not all(apart(place, other) for other in others):
+            problems.append(f"text {i} is over another text or box")
+    return problems
+
+
+def test_every_design_and_type(page, base):
+    """Codes, texts and mark, with a key made for the run and with the widest letters"""
+    assert list(BOXES) == ["genesis", "cypherpunk", "terminal"] and DEFAULT_DESIGN == "genesis"
+    bills = [[design, kind, *texts] for design in BOXES for kind in KINDS for texts in ((None, None), WIDEST[kind])]
+    drawn = page.evaluate(DRAW, bills)
+    assert len(drawn) == 24
+    problems = [f"{b['design']} {b['kind']}: {p}" for b in drawn for p in drawing_problems(b, base)]
+    assert not problems, "\n".join(problems)
+
+
+def test_plates_of_the_pictures_are_light(page, _base):
+    """Nothing is painted under the codes and texts, so the boxes have to be on the light plates."""
+    designs = page.evaluate("() => BillGenerator.DESIGNS")
+    assert [d["id"] for d in designs] == list(BOXES)
+    for design in designs:
+        picture = Image.open(ROOT / design["picture"]).convert("L")
+        assert picture.size == (1843, 784), f"{design['id']}: another size"
+        for name, (x1, y1, x2, y2) in BOXES[design["id"]].items():
+            plate = picture.crop((x1, y1, x2, y2))
+            if name.endswith("Qr"):  # the corners may be cut, 14 px at most
+                for corner in ([(0, 0), (14, 0), (0, 14)],
+                               [(x2 - x1, y2 - y1), (x2 - x1 - 15, y2 - y1), (x2 - x1, y2 - y1 - 15)]):
+                    ImageDraw.Draw(plate).polygon(corner, fill=255)
+            assert plate.getextrema()[0] >= 200, f"{design['id']} {name}: not on a light plate"
+
+
+def test_design_is_the_default_or_a_known_one(page, _base):
+    """Without a design the default one is drawn; an unknown one is an error and leaves the canvas as it was."""
+    result = page.evaluate("""async wif => {
+        const draw = (canvas, picture, ...design) => { BillGenerator.generateBillOnCanvas(
+            canvas, picture, 'bc1qtest', wif, 'segwit', false, 'mainnet', ...design); return canvas.toDataURL(); };
+        const fresh = () => document.createElement('canvas');
+        const genesis = await BillGenerator.loadBillTemplate();
+        const canvas = fresh(), refused = [];
+        const now = Date; window.Date = class extends now { constructor() { super(0); } };
+        const before = draw(canvas, genesis);
+        const same = before === draw(fresh(), genesis, 'genesis') && before !== draw(fresh(), genesis, 'terminal');
+        window.Date = now;
+        for (const design of ['', 'Genesis', 'toString', '__proto__', null, 0]) {
+            try { draw(canvas, genesis, design); } catch (e) { refused.push(e.message); }
+            try { BillGenerator.generateBillDataURL(genesis, 'bc1qtest', wif, 'segwit', false, 'mainnet', design); }
+            catch (e) { refused.push(e.message); }
+        }
+        return { same, src: genesis.src, refused, untouched: canvas.toDataURL() === before };
+    }""", generate_segwit_address()["private_key_wif"])
+    assert result["same"], "without a design, another one is drawn"
+    assert result["src"].endswith("/assets/bills/genesis.png"), "another picture is the default"
+    assert len(result["refused"]) == 12 and len(set(result["refused"])) == 1, "an unknown design was drawn"
+    assert result["refused"][0].startswith("Unknown design."), "another error"
+    assert result["untouched"], "the canvas was changed"
+
+
+def grey_steps(picture, box):
+    darkest, lightest = picture.crop(box).getextrema()
+    return lightest - darkest
+
+
+def test_background_of_other_texts_is_even(page, _base):
+    """The address to collect at and the time have no plate: no lettering or line of the picture is under them."""
+    for design in page.evaluate("() => BillGenerator.DESIGNS"):
+        picture = Image.open(ROOT / design["picture"]).convert("L")
+        collect, time = (LAYOUTS[design["id"]][name] for name in ("backupAddress", "timestamp"))
+        line = lambda text, x1, x2, below: (x1, text["baseline"] - text["size"], x2, text["baseline"] + below)
+        for name, box in (("backupAddress", line(collect, collect["x1"], collect["x2"], 8)),
+                          ("timestamp", line(time, time["right"] - 250, time["right"], 4))):
+            steps = grey_steps(picture, box)
+            assert steps <= 30, f"{design['id']} {name}: {steps} steps of grey in the background"
+        # The same measure finds lettering: "Scan to take the coins", a line higher.
+        above = {**collect, "baseline": collect["baseline"] - 32}
+        assert grey_steps(picture, line(above, collect["x1"], collect["x2"], 8)) > 100, "the measure is blind"
+
+
+def test_the_key_is_on_the_right_and_the_address_on_the_left(_page, _base):
+    """So a bill can be folded or held with the key covered."""
+    middle = 1843 / 2
+    for design, boxes in BOXES.items():
+        for name in ("keyText", "privkeyQr"):
+            assert boxes[name][0] >= middle, f"{design}: {name} is not in the right half"
+        assert boxes["addressQr"][2] <= middle, f"{design}: the address's code is not in the left half"
+        address, key = boxes["addressText"], boxes["keyText"]
+        assert address[0] < middle, f"{design}: the address does not start in the left half"
+        assert apart(address, key), f"{design}: the address and the key overlap"
+
+
+def test_the_densest_code(page, _base):
+    """The live site's longest link: readable on each design, and 4 of its modules are light around both codes."""
+    drawn = page.evaluate("""async wif => {
+        const link = BillGenerator.buildSweepQrContent(wif, 'testnet4', 'taproot', true, BillGenerator.SWEEP_PAGE_URL);
+        const draw = QRGenerator.generateQR, { fillRect } = CanvasRenderingContext2D.prototype;
+        const made = [];
+        let modules;
+        QRGenerator.generateQR = (content, level) => draw(content.includes('#wif=') ? link : content, level);
+        CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
+            if (this.fillStyle === '#000000') modules.push([x, y, x + w, y + h]);
+            fillRect.call(this, x, y, w, h);
+        };
+        try {
+            for (const { id, picture } of BillGenerator.DESIGNS) {
+                modules = [];
+                const bill = BillGenerator.generateBillDataURL(await BillGenerator.loadBillTemplate(picture),
+                    'tb1p' + 'q'.repeat(58), wif, 'taproot', true, 'testnet4', id);
+                made.push({ id, picture, bill, modules });
+            }
+        } finally {
+            QRGenerator.generateQR = draw;
+            CanvasRenderingContext2D.prototype.fillRect = fillRect;
+        }
+        return { made, link, count: draw(link, QRGenerator.EC_M).length };
+    }""", generate_segwit_address("testnet4")["private_key_wif"])
+    assert drawn["link"].startswith("https://byteapps.com/bitcoin-gift-paper-wallet/sweep.html#wif=")
+    assert len(drawn["made"]) == 3
+    for made in drawn["made"]:
+        design, boxes = made["id"], BOXES[made["id"]]
+        same = read_qr_code(from_data_url(made["bill"]).crop(boxes["privkeyQr"])) == drawn["link"]
+        assert same, f"{design}: the code is not readable"
+        code = {}  # from the first to the last dark module
+        for name in ("addressQr", "privkeyQr"):
+            places = list(zip(*(m for m in made["modules"] if inside(m, boxes[name]))))
+            code[name] = [min(places[0]), min(places[1]), max(places[2]), max(places[3])]
+        module = (code["privkeyQr"][2] - code["privkeyQr"][0]) / drawn["count"]
+        picture = Image.open(ROOT / made["picture"]).convert("L")
+        for name, (x1, y1, x2, y2) in code.items():
+            edge = round(4 * module)
+            around = picture.crop((x1 - edge, y1 - edge, x2 + edge, y2 + edge))
+            if design == "cypherpunk":  # cut corners, more than 2 modules from the nearest dark one
+                w, h = around.size
+                for corner in ([(0, 0), (14, 0), (0, 14)], [(w, h), (w - 15, h), (w, h - 15)]):
+                    ImageDraw.Draw(around).polygon(corner, fill=255)
+            assert around.getextrema()[0] >= 200, f"{design} {name}: less than 4 light modules around it"
 
 
 def test_donate_page_code(page, base):
