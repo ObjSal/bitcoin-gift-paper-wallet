@@ -139,8 +139,8 @@
             margin-bottom: 0.5rem;
         }
 
-        .badge-segwit { background: #3498db; color: white; }
-        .badge-taproot { background: var(--btc-orange); color: white; }
+        .badge-segwit { background: #3498db; color: var(--btc-dark); }
+        .badge-taproot { background: var(--btc-orange); color: var(--btc-dark); }
 
         .backup-option {
             display: none;
@@ -210,7 +210,7 @@
             padding: 1rem 2rem;
             font-size: 1.1rem;
             font-weight: 600;
-            color: white;
+            color: var(--btc-dark);
             background: linear-gradient(135deg, var(--btc-orange), #e8850f);
             border: none;
             border-radius: 12px;
@@ -317,7 +317,7 @@
             padding: 0.8rem 1.8rem;
             font-size: 1rem;
             font-weight: 600;
-            color: white;
+            color: var(--btc-dark);
             background: var(--success);
             border: none;
             border-radius: 10px;
@@ -484,7 +484,7 @@
         <div class="nav-links">
             <a href="sweep.html">Sweep Funds</a>
             <a href="recover.html">Backup Recovery</a>
-            <a href="faucet.html">Regtest Faucet</a>
+            <a href="faucet.html" hidden>Regtest Faucet</a>
             <a href="donate.html">Donate</a>
         </div>
 
@@ -703,10 +703,8 @@
                 const regtestOpt = document.querySelector('#networkSelect option[value="regtest"]');
                 if (regtestOpt) regtestOpt.remove();
                 updateSegwitBackupOption();
-                // Hide faucet link
-                document.querySelectorAll('.nav-links a').forEach(a => {
-                    if (a.href.includes('faucet')) a.style.display = 'none';
-                });
+            } else {
+                document.querySelector('.nav-links a[href="faucet.html"]').hidden = false;
             }
         })();
 

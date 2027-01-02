@@ -282,8 +282,8 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
         const addrFontFamily = addressType === 'taproot' || addressType === 'segwit_backup'
             ? '"Arial Narrow", "Helvetica Neue", Arial, sans-serif'
             : '"Courier New", monospace';
-        // The longest address keeps a margin to the edges of the white band
-        const margin = addressType === 'segwit_backup' ? 24 : 0;
+        // The long addresses keep a margin to the edges of the white band
+        const margin = addressType === 'taproot' || addressType === 'segwit_backup' ? 24 : 0;
         const fit = _fitFontToBox(ctx, address, tw - margin, th, 36, addrFontFamily);
 
         ctx.fillStyle = 'rgb(30, 30, 30)';

@@ -1434,17 +1434,11 @@ def test_choice_is_there_before_the_scripts(site):
             page.wait_for_load_state("load")
             assert page.is_visible(CHOICE) and page.is_checked(TICK), f"{width}: the early tick was lost"
             assert button_top(page) == early, f"{width}: the button moved when the scripts ran"
-            # After the probe the faucet link goes, which can shorten the links at the top (as before this
-            # choice existed). So compare with the network list, which stands above the choice.
-            def gap():
-                return page.evaluate("""() => document.getElementById('generateBtn').getBoundingClientRect().top
-                    - document.getElementById('networkSelect').getBoundingClientRect().top""")
-            before = gap()
             wait_until_held(page, probes)
             probes[0].continue_()
             page.wait_for_selector('#networkSelect option[value="regtest"]', state="detached")
             assert page.is_checked(TICK), f"{width}: the early tick was lost after the probe"
-            assert gap() == before, f"{width}: the choice changed its height after the probe"
+            assert button_top(page) == early, f"{width}: the button moved after the probe"
             page.evaluate(WATCH_GENERATOR)
             assert make(page) == backup_key_made(network), "another kind of bill than is shown"
 
@@ -1700,17 +1694,23 @@ def disabled_at_once(page, button, replace):
 
 
 def contrast_of(page, selector):
-    """Of the text of an element, on the lightest colour that the page has behind it."""
+    """Of the text of an element, on the worst colour that the page has behind it (every stop of a gradient)."""
     return page.evaluate("""selector => {
         const rgba = c => { const v = c.match(/[\\d.]+/g).map(Number); return [v.slice(0, 3), v[3] ?? 1]; };
+        const over = (under, [c, a]) => under.map((u, i) => c[i] * a + u * (1 - a));
         const layers = [];
         for (let e = document.querySelector(selector); e && e !== document.body; e = e.parentElement)
-            layers.unshift(rgba(getComputedStyle(e).backgroundColor));
-        const back = layers.reduce((under, [c, a]) => under.map((u, i) => c[i] * a + u * (1 - a)), [15, 52, 96]);
+            layers.unshift(getComputedStyle(e));
+        let backs = [[15, 52, 96]];
+        for (const style of layers) {
+            backs = backs.map(back => over(back, rgba(style.backgroundColor)));
+            const stops = style.backgroundImage.match(/rgba?\\([^)]*\\)/g);
+            if (stops) backs = backs.flatMap(back => stops.map(stop => over(back, rgba(stop))));
+        }
         const light = c => c.map(v => v / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
             .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
         const text = light(rgba(getComputedStyle(document.querySelector(selector)).color)[0]);
-        return (Math.max(text, light(back)) + 0.05) / (Math.min(text, light(back)) + 0.05);
+        return Math.min(...backs.map(light).map(b => (Math.max(text, b) + 0.05) / (Math.min(text, b) + 0.05)));
     }""", selector)
 
 
@@ -2236,7 +2236,114 @@ def test_picture_that_never_arrives(site):
                         ["segwit", False, "mainnet"])
 
 
+def test_top_links_do_not_move_and_show_the_faucet_only_with_the_server(site):
+    faucet = '.nav-links a[href="faucet.html"]'
+
+    def below(page):  # the top of what follows the links
+        return page.evaluate(
+            "() => document.querySelector('.nav-links').nextElementSibling.getBoundingClientRect().top + scrollY")
+
+    for name, ok in itertools.product(("index.html", "sweep.html", "recover.html", "donate.html"), (False, True)):
+        with site.page() as page:
+            page.set_viewport_size({"width": 390, "height": 800})
+            probes = []
+            page.route(f"**{HEALTH_PROBE}", lambda route: probes.append(route))
+            page.goto(f"{site.base}/{name}", wait_until="domcontentloaded")
+            wait_until_held(page, probes)
+            assert not page.is_visible(faucet), f"{name}: offered before the server has answered"
+            early = below(page)
+            with page.expect_response(lambda r: HEALTH_PROBE in r.url):
+                if ok:
+                    probes[0].fulfill(json={"status": "ok"})
+                else:
+                    probes[0].continue_()  # the static host has no such address
+            if ok:
+                page.wait_for_selector(faucet, state="visible")
+            else:
+                page.wait_for_timeout(200)  # the page has handled the answer
+                assert not page.is_visible(faucet), f"{name}: offered without a server"
+                assert below(page) == early, f"{name}: the page moved by {below(page) - early} px"
+
+
+def test_filled_buttons_have_readable_text(site):
+    """Dark text on every filled orange, green and blue surface, also under the pointer."""
+    filled = {
+        "index.html": ["#generateBtn", ".badge-segwit", ".badge-taproot",
+                       "#results .download-btn:not([id])", "#downloadBackupBtn", "#downloadSegwitBackupBtn",
+                       "#keyQuestionDownload", "#keyQuestionMake"],
+        "sweep.html": ["#btnDerive", "#btnCheckBalance", "#btnSweep", ".fee-preset.active", ".tip-preset.active"],
+        "recover.html": ["#btnDerive", "#btnCheckBalance", "#btnRecover"],
+        "faucet.html": ["#fundBtn"],
+    }
+    # Everything is shown at once: only the colours matter here.
+    show = """.results, .hidden, .card, #keyQuestion, #keyQuestionDone, #feeRateBody, #tipBody
+        { display: block !important; } .download-btn { display: inline-flex !important; }
+        * { transition: none !important; }"""
+    for name, selectors in filled.items():
+        with site.page() as page:
+            page.goto(f"{site.base}/{name}")
+            page.wait_for_load_state("networkidle")
+            page.add_style_tag(content=show)
+            page.evaluate("""() => {
+                document.querySelectorAll('[hidden]').forEach(e => e.hidden = false);
+                document.querySelector('.fee-preset')?.classList.add('active');
+            }""")
+            for selector in selectors:
+                for state in ("normal", "under the pointer"):
+                    page.mouse.move(0, 0)
+                    if state != "normal":
+                        page.hover(selector)
+                    ratio = contrast_of(page, selector)
+                    assert ratio >= 4.5, f"{name} {selector} {state}: {ratio:.2f}"
+                # A spinner that takes the place of the text has to be seen as well.
+                if name != "index.html" and selector.startswith(("#btn", "#fund")):
+                    spinner, back = page.eval_on_selector(selector, """button => {
+                        const own = button.querySelector('.spinner');
+                        const spinner = own || button.appendChild(document.createElement('div'));
+                        spinner.className = 'spinner';
+                        const color = getComputedStyle(spinner).borderTopColor;
+                        if (!own) spinner.remove();
+                        return [color, getComputedStyle(button).color];
+                    }""")
+                    assert spinner == back, f"{name} {selector}: spinner {spinner}, text {back}"
+            if name == "index.html":  # outlined, so its orange text stays
+                assert page.eval_on_selector("#downloadBillKeyBtn", "e => getComputedStyle(e).color") \
+                    == "rgb(247, 147, 26)"
+
+
+def test_taproot_address_keeps_a_margin_on_the_bill(site):
+    """The widest and narrowest letters an address can have, and made ones, on the drawn canvas."""
+    band = 801  # ADDRESS_TEXT_BOX of js/bill_generator.js
+    with site.page() as page:
+        page.goto(f"{site.base}/")
+        margins = page.evaluate("""wif => {
+            const drawn = [];
+            const original = CanvasRenderingContext2D.prototype.fillText;
+            const addresses = ['bc1p' + 'm'.repeat(58), 'bc1p' + 'w'.repeat(58), 'bcrt1p' + 'm'.repeat(58),
+                               'bc1p' + 'l'.repeat(58)];
+            for (const network of ['mainnet', 'testnet4', 'regtest'])
+                for (let i = 0; i < 3; i++)
+                    addresses.push(BitcoinCrypto.generateTaprootAddress(network, false).address);
+            CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
+                if (addresses.includes(text)) drawn.push([rest[0], this.measureText(text).width]);
+                return original.call(this, text, ...rest);
+            };
+            for (const address of addresses)
+                BillGenerator.generateBillOnCanvas(document.createElement('canvas'),
+                    document.createElement('canvas'), address, wif, 'taproot', false, 'mainnet');
+            CanvasRenderingContext2D.prototype.fillText = original;
+            return drawn;
+        }""", WIF_1)
+        assert len(margins) == 13, f"{len(margins)} addresses drawn"
+        for left, width in margins:
+            assert left - 348 >= 12 and 348 + band - (left + width) >= 12, \
+                f"margins of {left - 348:.1f} and {348 + band - left - width:.1f} px"
+
+
 TESTS = [
+    test_top_links_do_not_move_and_show_the_faucet_only_with_the_server,
+    test_filled_buttons_have_readable_text,
+    test_taproot_address_keeps_a_margin_on_the_bill,
     test_every_page_loads_with_csp,
     test_donation_and_tip_destinations_use_byteapps_address,
     test_new_bill_sweeps_without_sending_key,
