@@ -30,18 +30,35 @@ const BANNER_TEXT_COLOR  = 'rgb(0, 161, 210)';
 const BANNER_LEFT_BOX   = { x1: 1082, y1: 305, x2: 1225, y2: 339 };
 const BANNER_RIGHT_BOX  = { x1: 1326, y1: 305, x2: 1425, y2: 339 };
 
-// Printed only on a SegWit bill with a separate backup key. The sweep page asks for the first
-// line in exactly these words. Everything about its look is here.
-// Sizes are pixels of the bill; 30 px is 7 pt when the bill is printed 156 mm wide.
-const SEGWIT_BACKUP_NOTE = {
-    box: { x1: 1517, y1: 408, x2: 1817, y2: 516 },  // centred below "SPEND & WITHDRAW PRIVATE KEY"
-    color: 'rgb(30, 30, 30)',
-    fontFamily: 'Arial, Helvetica, sans-serif',
-    lines: [
-        { text: 'SegWit (backup key)', style: 'bold', size: 30 },
-        { text: 'Scan to take the coins.', style: '', size: 28 },
-        { text: 'Other wallets show 0.', style: '', size: 28 },
-    ],
+// Printed only on a SegWit bill with a separate backup key: two overlapping keys below
+// "SPEND & WITHDRAW PRIVATE KEY", and a plate with the address where to collect the coins. The
+// sweep page draws the same keys, and README names them. Everything about the look is here.
+// Sizes are pixels of the bill; 27 px is about 6.5 pt when the bill is printed 156 mm wide.
+// The address is printed: it must keep opening the sweep page for as long as such bills exist.
+// It is fixed text, as a bill must not name where it happened to be made.
+const SEGWIT_BACKUP_ADDRESS = 'collect.byteapps.com';
+const NAVY = 'rgb(0, 38, 84)';
+const SEGWIT_BACKUP_MARK = {
+    // Each key lies along x, bow to the left, its bow centred on (bow.x, 0); dx, dy and angle place it
+    keys: {
+        x: 1667, y: 456, scale: 0.92, outline: 4, outlineColor: NAVY,
+        bow: { x: -30, radius: 20, hole: 8 },
+        shank: 6,  // half its height
+        blade: [[50, -6], [50, 16], [41, 16], [41, 6], [33, 6], [33, 13], [24, 13], [24, 6]],
+        pair: [
+            { dx: 7, dy: -11, angle: -0.32, color: BANNER_COLOR },
+            { dx: -5, dy: 12, angle: 0.12, color: 'white' },
+        ],
+    },
+    // As wide as the white box of the private key's QR code, and clear of the round logo below
+    plate: {
+        x1: 1525, y1: 510, x2: 1809, y2: 558, color: BANNER_COLOR,
+        padding: 8,  // least room left and right of a line
+        fontFamily: 'Arial, Helvetica, sans-serif',
+        lines: [
+            { text: SEGWIT_BACKUP_ADDRESS, style: 'bold', size: 27, color: NAVY, baseline: 543 },
+        ],
+    },
 };
 
 
@@ -81,6 +98,41 @@ function _fitFontToBox(ctx, text, maxWidth, maxHeight, startSize, fontFamily, st
     ctx.font = font;
     const metrics = ctx.measureText(text);
     return { font, width: metrics.width, height: 6 * 1.2, size: 6 };
+}
+
+
+// ============================================================
+// The mark of a SegWit bill with a separate backup key
+// ============================================================
+
+function _drawSegwitBackupKeys(ctx) {
+    const { x, y, scale, outline, outlineColor, bow, shank, blade, pair } = SEGWIT_BACKUP_MARK.keys;
+    const a = Math.asin(shank / bow.radius);  // where the shank leaves the bow
+    const join = bow.x + bow.radius * Math.cos(a);
+    pair.forEach(({ dx, dy, angle, color }) => {
+        ctx.save();
+        ctx.translate(x + dx * scale, y + dy * scale);
+        ctx.rotate(angle);
+        ctx.scale(scale, scale);
+        ctx.beginPath();
+        ctx.moveTo(join, -shank);
+        blade.forEach(([u, v]) => ctx.lineTo(u, v));
+        ctx.lineTo(join, shank);
+        ctx.arc(bow.x, 0, bow.radius, a, 2 * Math.PI - a);
+        ctx.closePath();
+        // The hole, drawn the other way round so that it stays empty
+        ctx.moveTo(bow.x + bow.hole, 0);
+        ctx.arc(bow.x, 0, bow.hole, 2 * Math.PI, 0, true);
+        ctx.closePath();
+        // Half of the line is under the fill
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 2 * outline / scale;
+        ctx.strokeStyle = outlineColor;
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.restore();
+    });
 }
 
 
@@ -215,17 +267,18 @@ function generateBillOnCanvas(canvas, templateImg, address, privateKeyWif, addre
     }
 
     // ------------------------------------------------------------------
-    // 2c. The kind of bill, for a SegWit bill with a separate backup key
+    // 2c. The mark of a SegWit bill with a separate backup key
     // ------------------------------------------------------------------
     if (addressType === 'segwit_backup') {
-        const { box, color, fontFamily, lines } = SEGWIT_BACKUP_NOTE;
-        const lineH = (box.y2 - box.y1) / lines.length;
+        _drawSegwitBackupKeys(ctx);
+        const { x1, y1, x2, y2, color, padding, fontFamily, lines } = SEGWIT_BACKUP_MARK.plate;
         ctx.fillStyle = color;
-        lines.forEach(({ text, style, size }, i) => {
-            const fit = _fitFontToBox(ctx, text, box.x2 - box.x1, lineH, size, fontFamily, style);
+        ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+        lines.forEach(({ text, style, size, color, baseline }) => {
+            const fit = _fitFontToBox(ctx, text, x2 - x1 - 2 * padding, size * 1.2, size, fontFamily, style);
             ctx.font = fit.font;
-            const textX = (box.x1 + box.x2 - ctx.measureText(text).width) / 2;
-            ctx.fillText(text, textX, box.y1 + i * lineH + (lineH + fit.size * 0.8) / 2);
+            ctx.fillStyle = color;
+            ctx.fillText(text, (x1 + x2 - ctx.measureText(text).width) / 2, baseline);
         });
     }
 

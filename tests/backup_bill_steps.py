@@ -333,7 +333,7 @@ def press_generate(person, kind="segwit_backup", network=None, button="#generate
     texts, rows = page.evaluate("() => window.__texts"), details(page)
     printed = bill.key in texts and address in texts and rows["Address"] == address
     assert printed, "the texts on the bill differ from its codes"
-    assert (KIND_NAME in texts) == (kind == "segwit_backup"), "the bill names another kind"
+    assert ("collect.byteapps.com" in texts) == (kind == "segwit_backup"), "the bill marks another kind"
     if kind == "segwit_backup":
         read_backup(bill, *press_download(page, "Download Backup Key"))
     return bill
