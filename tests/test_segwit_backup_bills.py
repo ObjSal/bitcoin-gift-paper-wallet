@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+import unittest.mock
 
 import pypdfium2
 from PIL import Image, ImageEnhance, ImageFilter
@@ -791,8 +792,9 @@ def test_script_for_real_testnet4_coins(meet):
         folder = pathlib.Path(folder)
         key, address = funding_coins(folder, 500_000)
         (folder / "bills").mkdir()
-        good = by_hand.run(person.context.browser, person.base, explorer, key, address,
-                           folder / "bills", say=lines.append)
+        with unittest.mock.patch.object(by_hand, "urlopen", side_effect=AssertionError("a real request")):
+            good = by_hand.run(person.context.browser, person.base, explorer, key, address,
+                               folder / "bills", say=lines.append)
         assert good, "\n".join(lines)
         kept = [p for p in (folder / "bills").rglob("*") if p.is_file()]
         assert all(p.stat().st_mode & 0o077 == 0 for p in kept), "others can read a saved key"
