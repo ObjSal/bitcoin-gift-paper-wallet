@@ -91,6 +91,80 @@
             gap: 0.5rem;
         }
 
+        /* Three bill designs in one row at every width */
+        .design-picker {
+            border: 0;
+            min-width: 0;
+            margin-bottom: 1.5rem;
+        }
+
+        .design-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 1rem;
+        }
+
+        .design-card {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.6rem;
+            background: rgba(255,255,255,0.03);
+            border: 2px solid rgba(255,255,255,0.1);
+            border-radius: 12px;
+            cursor: pointer;
+            text-align: center;
+            transition: border-color 0.2s ease, background 0.2s ease;
+        }
+
+        .design-card:hover {
+            border-color: var(--btc-orange);
+            background: rgba(247, 147, 26, 0.05);
+        }
+
+        .design-card:has(input:checked) {
+            border-color: var(--btc-orange);
+            background: rgba(247, 147, 26, 0.1);
+            box-shadow: 0 0 20px rgba(247, 147, 26, 0.1);
+        }
+
+        .design-card:has(input:focus-visible) {
+            outline: 2px solid var(--btc-orange);
+            outline-offset: 2px;
+        }
+
+        .design-card img {
+            display: block;
+            width: 100%;
+            height: auto;
+            border-radius: 4px;
+        }
+
+        .design-card span {
+            font-size: 0.9rem;
+            font-weight: 600;
+            line-height: 1.3;
+        }
+
+        /* The filled dot shows the choice without colour. It stands below the name, level in all three. */
+        .design-card input {
+            order: 1;
+            width: 18px;
+            height: 18px;
+            margin-top: auto;
+            accent-color: var(--btc-orange);
+            color-scheme: dark;  /* else the unchosen ones are white and look filled */
+            cursor: pointer;
+        }
+
+        .design-note {
+            margin-top: 0.75rem;
+            font-size: 0.85rem;
+            color: #b0b0c0;  /* a little lighter than --text-secondary, which gives 4.2 : 1 here */
+            line-height: 1.4;
+        }
+
         .options-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
@@ -272,7 +346,7 @@
 
         .bill-preview {
             text-align: center;
-            margin-bottom: 0.25rem;
+            margin-bottom: 1.25rem;
         }
 
         .bill-preview img {
@@ -370,22 +444,6 @@
 
         #downloadBillKeyBtn:hover { background: rgba(247, 147, 26, 0.12); }
 
-        .bill-credit {
-            text-align: center;
-            font-size: 0.8rem;
-            color: rgba(255,255,255,0.4);
-            margin-top: 0.25rem;
-            margin-bottom: 1.25rem;
-        }
-        .bill-credit a {
-            color: rgba(247,147,26,0.6);
-            text-decoration: none;
-        }
-        .bill-credit a:hover {
-            color: var(--btc-orange);
-            text-decoration: underline;
-        }
-
         .action-bar {
             display: flex;
             gap: 0.75rem;
@@ -482,6 +540,12 @@
             .options-grid { grid-template-columns: 1fr; }
             .container { padding: 1rem; }
             header h1 { font-size: 1.5rem; }
+            /* Wider than the rest of the card, so that the thumbnails can still be told apart */
+            .design-picker { margin-left: -1rem; margin-right: -1rem; }
+            .design-picker h2, .design-note { margin-left: 1rem; }
+            .design-grid { gap: 0.5rem; }
+            .design-card { padding: 0.5rem 0.25rem; }
+            .design-card span { font-size: 0.8rem; }
         }
     </style>
 </head>
@@ -501,6 +565,28 @@
 
         <!-- Generator Card -->
         <div class="card" id="generatorCard">
+            <fieldset class="design-picker" aria-describedby="designNote">
+                <legend><h2>Bill Design</h2></legend>
+                <div class="design-grid">
+                    <label class="design-card">
+                        <input type="radio" name="billDesign" value="genesis" autocomplete="off" checked>
+                        <img src="assets/bills/genesis-small.jpg" width="640" height="272" alt="">
+                        <span>Genesis note</span>
+                    </label>
+                    <label class="design-card">
+                        <input type="radio" name="billDesign" value="cypherpunk" autocomplete="off">
+                        <img src="assets/bills/cypherpunk-small.jpg" width="640" height="272" alt="">
+                        <span>Cypherpunk banknote</span>
+                    </label>
+                    <label class="design-card">
+                        <input type="radio" name="billDesign" value="terminal" autocomplete="off">
+                        <img src="assets/bills/terminal-small.jpg" width="640" height="272" alt="">
+                        <span>Terminal</span>
+                    </label>
+                </div>
+                <p class="design-note" id="designNote">Applies to the next bill you make.</p>
+            </fieldset>
+
             <h2>Address Type</h2>
 
             <div class="options-grid">
@@ -602,10 +688,6 @@
                     <img id="billImage" alt="Bitcoin Paper Wallet Bill" />
                 </div>
 
-                <div class="bill-credit">
-                    Based on paper wallet art by <a href="https://www.reddit.com/r/Bitcoin/comments/20rml2/heres_a_paper_wallet_enjoy_or_not_im_bored/" target="_blank" rel="noopener noreferrer">u/CoinCult</a>
-                </div>
-
                 <div class="action-bar">
                     <button class="download-btn" onclick="downloadBill()">
                         Download Bill
@@ -674,29 +756,34 @@
         let serverMode = false;
         let generating = false;
 
-        // The bill picture starts to load with the page. A failed load is forgotten,
-        // so the next call tries again.
+        // Only the picture of a chosen design is loaded: that of the default with the page, another
+        // one when it is chosen. A failed load is forgotten, so the next call tries again.
         const BILL_TEMPLATE_WAIT_MS = 30000;
-        let billTemplate = null;
+        const billTemplates = {};  // by design
 
-        function loadBillPicture() {
-            if (!billTemplate) {
-                const attempt = BillGenerator.loadBillTemplate('assets/bill_template.png');
-                billTemplate = attempt;
-                attempt.catch(() => { if (billTemplate === attempt) billTemplate = null; });
-            }
-            return billTemplate;
+        function chosenDesign() {
+            return document.querySelector('input[name="billDesign"]:checked').value;
         }
 
-        async function billPictureOrFail() {
-            const attempt = loadBillPicture();
+        function loadBillPicture(design) {
+            if (!billTemplates[design]) {
+                const { picture } = BillGenerator.DESIGNS.find(d => d.id === design);
+                const attempt = BillGenerator.loadBillTemplate(picture);
+                billTemplates[design] = attempt;
+                attempt.catch(() => { if (billTemplates[design] === attempt) delete billTemplates[design]; });
+            }
+            return billTemplates[design];
+        }
+
+        async function billPictureOrFail(design) {
+            const attempt = loadBillPicture(design);
             let timer;
             try {
                 return await Promise.race([attempt, new Promise((_, reject) => {
                     timer = setTimeout(() => reject(new Error('timeout')), BILL_TEMPLATE_WAIT_MS);
                 })]);
             } catch {
-                if (billTemplate === attempt) billTemplate = null;
+                if (billTemplates[design] === attempt) delete billTemplates[design];
                 throw new Error('The bill picture could not be loaded, so no wallet was made. ' +
                                 'Check your connection and try again.');
             } finally {
@@ -704,7 +791,12 @@
             }
         }
 
-        if (window.BillGenerator) loadBillPicture();
+        if (window.BillGenerator) {
+            loadBillPicture(chosenDesign());
+            for (const radio of document.querySelectorAll('input[name="billDesign"]')) {
+                radio.addEventListener('change', () => loadBillPicture(radio.value));
+            }
+        }
 
         // Detect server
         (async function init() {
@@ -851,6 +943,7 @@
             const backup = document.getElementById('backupCheckbox').checked;
             const network = document.getElementById('networkSelect').value;
             const segwitBackup = document.getElementById('segwitBackupCheckbox').checked;
+            const design = chosenDesign();
             let holdMs = 0;
 
             try {
@@ -860,7 +953,7 @@
                 }
 
                 // No key is made before the bill can be drawn.
-                const billTemplateImg = await billPictureOrFail();
+                const billTemplateImg = await billPictureOrFail(design);
 
                 // Generate wallet client-side using JS crypto
                 let wallet;
@@ -930,7 +1023,7 @@
                 // Generate bill image client-side
                 const billImageDataUrl = BillGenerator.generateBillDataURL(
                     billTemplateImg, wallet.address, billWif,
-                    segwitBackup ? wallet.type : addressType, isTweaked, network
+                    segwitBackup ? wallet.type : addressType, isTweaked, network, design
                 );
 
                 currentWallet = { wallet, network, bill_image: billImageDataUrl, is_tweaked: isTweaked };

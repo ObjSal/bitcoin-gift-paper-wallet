@@ -20,7 +20,9 @@ https://github.com/user-attachments/assets/b580e8f3-7807-47d5-8d5d-7137397fb7af
 2. **Sweep** funds from the paper wallet to any Bitcoin address
 3. **Recover** funds using an optional backup key (Taproot script-path spend)
 
-Each bill includes the public address (as text + QR code) on the front and the private key (as text + QR code) on the back, overlaid on a bill template.
+Each bill is printed on one side. It shows the public address and the private key, each as text and as a QR code, on a bill picture.
+
+On the website you pick one of three bill designs: **Genesis note** (chosen at first), **Cypherpunk banknote** and **Terminal**.
 
 ## Who It's For
 
@@ -374,8 +376,9 @@ js/
     qr_generator.js                 # Pure JS QR code generation
     bill_generator.js               # HTML5 Canvas bill rendering
 assets/
-    bill_template.png               # Bill background image (1843x784)
+    bills/                          # The bill pictures of the three designs (1843x784), and a thumbnail of each
     donate_qr.png                   # Donation QR code
+art/                                # Scripts that draw the bill pictures; not part of the site
 server/
     server.py                       # Local HTTP server, with a regtest node for tests
     bitcoin_crypto.py               # Second implementation in Python, for tests

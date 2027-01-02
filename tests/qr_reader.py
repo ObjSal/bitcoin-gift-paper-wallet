@@ -13,11 +13,26 @@ import subprocess
 
 from PIL import Image
 
-# The white boxes for the two codes on a bill, as in js/bill_generator.js.
-ADDRESS_QR_BOX = (35, 469, 319, 752)
-PRIVKEY_QR_BOX = (1525, 40, 1808, 324)
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+JSQR = ROOT / "tests" / "vendor" / "jsQR.js"
 
-JSQR = pathlib.Path(__file__).resolve().parent / "vendor" / "jsQR.js"
+
+def _layouts():
+    """(default design, {design: {name: (x1, y1, x2, y2)}}, the whole table), from js/bill_generator.js"""
+    run = subprocess.run(
+        ["node", "-p", "const b = require(process.argv[1]); JSON.stringify([b.DEFAULT_DESIGN, b.LAYOUTS])",
+         str(ROOT / "js" / "bill_generator.js")],
+        capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
+    default, layouts = json.loads(run.stdout)
+    return default, {design: {name: tuple(box[k] for k in ("x1", "y1", "x2", "y2"))
+                              for name, box in layout.items() if "y1" in box}
+                     for design, layout in layouts.items()}, layouts
+
+
+# The boxes for codes and texts on a bill of each design, and for the codes on the default one
+DEFAULT_DESIGN, BOXES, LAYOUTS = _layouts()
+ADDRESS_QR_BOX = BOXES[DEFAULT_DESIGN]["addressQr"]
+PRIVKEY_QR_BOX = BOXES[DEFAULT_DESIGN]["privkeyQr"]
 
 _NODE = """
 const jsQR = require(process.argv[1]);

@@ -21,7 +21,6 @@ const { execFile } = require('child_process');
 // ── Paths ─────────────────────────────────────────────────────────────────────
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const JS_DIR       = path.join(PROJECT_ROOT, 'js');
-const ASSETS_DIR   = path.join(PROJECT_ROOT, 'assets');
 
 // In .mcpb bundle mode the bundle root may not be writable.
 // Detect bundle mode by checking for manifest.json at project root.
@@ -195,13 +194,29 @@ const BILL_VIEWER_HTML = `<!DOCTYPE html>
 
 // ── Bill rendering ────────────────────────────────────────────────────────────
 
-let _templateImg = null;   // cached after first load
+const pictures = new Map();   // by design, kept after the first load
 
-async function getTemplate() {
-    if (!_templateImg) {
-        _templateImg = await loadImage(path.join(ASSETS_DIR, 'bill_template.png'));
+async function getPicture(design) {
+    if (!pictures.has(design)) {
+        const { picture } = BillGenerator.DESIGNS.find(d => d.id === design);
+        pictures.set(design, await loadImage(path.join(PROJECT_ROOT, picture)));
     }
-    return _templateImg;
+    return pictures.get(design);
+}
+
+// The design that was asked for, with its picture. To be called before a key is made:
+// without them there is no bill, and then there must be no wallet either.
+async function chosenDesign(args) {
+    const design = args.design ?? BillGenerator.DEFAULT_DESIGN;
+    const ids = BillGenerator.DESIGNS.map(d => d.id);
+    if (!ids.includes(design)) {
+        throw new Error(`Unknown design. Choose one of: ${ids.join(', ')}. No wallet was made.`);
+    }
+    try {
+        return { id: design, picture: await getPicture(design) };
+    } catch (e) {
+        throw new Error(`The picture for the bill could not be loaded: ${e.message}. No wallet was made.`, { cause: e });
+    }
 }
 
 // Runs every step, also after one that fails. An error here never hides the one
@@ -235,19 +250,18 @@ function claimBillName(base) {
     }
 }
 
-async function saveBill(address, wif, addressType, isTweaked, network, walletData) {
-    const templateImg = await getTemplate();
+async function saveBill(address, wif, addressType, isTweaked, network, walletData, design) {
     const canvas      = createCanvas(BillGenerator.BILL_WIDTH, BillGenerator.BILL_HEIGHT);
 
     BillGenerator.generateBillOnCanvas(
-        canvas, templateImg,
+        canvas, design.picture,
         address, wif,
-        addressType, isTweaked, network
+        addressType, isTweaked, network, design.id
     );
 
     const png      = canvas.toBuffer('image/png');
     const now      = new Date().toISOString();
-    const metadata = JSON.stringify(Object.assign({ generated_at: now }, walletData), null, 2);
+    const metadata = JSON.stringify(Object.assign({ generated_at: now, design: design.id }, walletData), null, 2);
 
     // The JSON claims the name and is on the disk before the picture is written,
     // because it holds every key. Nothing is written before both files are ours,
@@ -647,6 +661,19 @@ const server = new Server(
 
 // ── Tool list ─────────────────────────────────────────────────────────────────
 
+// The same in both tools that make a bill
+const DESIGN_PARAMETER = {
+    type: 'string',
+    enum: BillGenerator.DESIGNS.map(d => d.id),
+    default: BillGenerator.DEFAULT_DESIGN,
+    description:
+        'How the bill looks; it changes nothing about the wallet. All show a hooded figure. ' +
+        'genesis: an engraved banknote in cream, dark green and orange. ' +
+        'cypherpunk: dark purple with glowing orange circuit lines. ' +
+        'terminal: a green and black computer screen with pixel art. ' +
+        'The last two are dark and need much more ink to print.',
+};
+
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [
         {
@@ -675,6 +702,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
                             'the sweep page of this project or this tool. Tell the user this before using it. ' +
                             'The saved .json holds both keys; the backup key must not be given along with the bill.',
                     },
+                    design: DESIGN_PARAMETER,
                     open_preview: {
                         type: 'boolean',
                         default: false,
@@ -708,6 +736,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
                             'The bill will show the tweaked WIF. ' +
                             'Store the backup WIF separately — needed for recovery.',
                     },
+                    design: DESIGN_PARAMETER,
                     open_preview: {
                         type: 'boolean',
                         default: false,
@@ -921,6 +950,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const network     = args.network      ?? 'mainnet';
         const backupKey   = args.backup_key   ?? false;
         const openPreview = args.open_preview ?? false;
+        const design      = await chosenDesign(args);
 
         let walletData;
         if (backupKey) {
@@ -936,7 +966,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             };
         }
         const { billPath, jsonPath } = await saveBill(walletData.address, walletData.private_key_wif,
-            backupKey ? BitcoinCrypto.SEGWIT_BACKUP_TYPE : 'segwit', false, network, walletData);
+            backupKey ? BitcoinCrypto.SEGWIT_BACKUP_TYPE : 'segwit', false, network, walletData, design);
 
         if (openPreview) openFile(billPath);
 
@@ -971,6 +1001,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const network     = args.network      ?? 'mainnet';
         const backupKey   = args.backup_key   ?? false;
         const openPreview = args.open_preview ?? false;
+        const design      = await chosenDesign(args);
 
         const wallet   = BitcoinCrypto.generateTaprootAddress(network, backupKey);
         // For backup wallets, the bill shows the tweaked WIF (key-path spending).
@@ -998,7 +1029,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 script_tree_hash:       wallet.script_tree_hash,
             }),
         };
-        const { billPath, jsonPath } = await saveBill(wallet.address, billWif, 'taproot', backupKey, network, walletData);
+        const { billPath, jsonPath } = await saveBill(wallet.address, billWif, 'taproot', backupKey, network, walletData, design);
 
         if (openPreview) openFile(billPath);
 

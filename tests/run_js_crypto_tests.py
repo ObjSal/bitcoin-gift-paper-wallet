@@ -19,7 +19,7 @@ HTML = ROOT / "tests" / "test_bitcoin_crypto.html"
 
 
 # Guards against checks silently not running. Update when adding or removing one.
-EXPECTED_CHECKS = 132
+EXPECTED_CHECKS = 136
 
 
 def main() -> int:

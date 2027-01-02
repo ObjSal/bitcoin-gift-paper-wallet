@@ -976,6 +976,18 @@
             assert(BillGenerator.BILL_HEIGHT === 784, 'BILL_HEIGHT is 784');
         }
 
+        // An unknown design is refused before the canvas is touched
+        for (const design of ['', 'Genesis', 'constructor', null]) {
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 5;
+            let message = '';
+            try {
+                BillGenerator.generateBillOnCanvas(canvas, canvas, 'bc1q', 'K', 'segwit', false, 'mainnet', design);
+            } catch (e) { message = e.message; }
+            assert(message.startsWith('Unknown design.') && canvas.width === 5,
+                `Design ${JSON.stringify(design)} is refused, and nothing is drawn`);
+        }
+
         // Generate bill with mock template (1x1 white pixel as placeholder)
         {
             const mockCanvas = document.createElement('canvas');

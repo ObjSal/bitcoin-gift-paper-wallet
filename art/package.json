@@ -1,0 +1,19 @@
+{
+  "name": "gift-bill-art",
+  "private": true,
+  "description": "Draws the bill pictures in assets/bills/. Not part of the site.",
+  "scripts": {
+    "build": "mkdir -p build && node figure.js && python3 figure.py && node build.js"
+  },
+  "dependencies": {
+    "@fontsource/archivo-narrow": "6.0.3",
+    "@fontsource/chakra-petch": "6.0.3",
+    "@fontsource/cinzel": "6.0.1",
+    "@fontsource/jetbrains-mono": "6.0.3",
+    "@fontsource/playfair-display-sc": "6.0.2",
+    "@fontsource/share-tech-mono": "6.0.0",
+    "@fontsource/silkscreen": "6.0.0",
+    "@fontsource/unifrakturcook": "6.0.0",
+    "@fontsource/vt323": "6.0.2"
+  }
+}
