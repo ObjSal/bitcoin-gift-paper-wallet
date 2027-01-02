@@ -54,6 +54,8 @@ class LiveExplorer:
     """The real mempool.space. relay: the browser's requests go through Python, for a
     computer where only Python knows the proxy."""
 
+    path = "/testnet4/api/"
+
     def __init__(self, relay=False):
         self.relay = relay
 
