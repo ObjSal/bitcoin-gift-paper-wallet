@@ -46,8 +46,17 @@ by their witness, two items or three. Not tried: other wallets than Bitcoin Core
 
 ## Kept for ever
 
-After the first bill with real coins, points 2 to 4 can never change. The text in point 2, the order of the keys and the name of the type
-are part of the format. Fixed test vectors protect them.
+Bills can hold real coins since 2027-01-02, so none of this can ever change:
+
+- the link type `segwit_backup`, and what the link holds: `wif`, `network`, `type`
+- the derivation of the backup key: the text `bitcoin-gift-paper-wallet/segwit-backup/v1`, the HMAC, and what is refused (point 2)
+- the script with the order of its two keys, and so the address and the descriptor (point 3)
+- the backup file: the names of its fields, and their form. The recover page compares all but the warning character by character. A field
+  may be added, because the page ignores those it does not know.
+- the words `SegWit (backup key)` on the bill: the sweep page must offer a choice with this name as long as such bills exist
+
+`segwit_backup` belongs to the types that never change, like `segwit`, `taproot` and `taproot_tweaked`. Fixed test vectors for all
+networks protect the format, and Bitcoin Core confirms them for each network.
 
 ## Work
 
@@ -60,13 +69,13 @@ are part of the format. Fixed test vectors protect them.
    message (today the page ignores it and takes the default), and `segwit_backup` can never reach the Taproot branch.
 3. **Recover page**: accepts the backup file's contents. It builds the script itself, from the bill's
    public key in the file and the public key of the backup WIF, and stops if the script or the address in the file differs.
-4. **Generator**: a checkbox under SegWit, marked experimental, off by default, **only for the test networks**. Such a bill offers this
-   backup file and not the "Download Backup" copy of the bill's key, which would blur who spent the coins. The page still shows the
+4. **Generator**: a checkbox under SegWit, marked experimental, off by default, for the test networks first and for mainnet since step 5.
+   Such a bill offers this backup file and not the "Download Backup" copy of the bill's key, which would blur who spent the coins. The page still shows the
    bill's key, as it does for every bill. It does not show the backup key: that one is used through the file, and both keys side by side
    would end up in the same place, which would blur who spent the coins.
 5. **Bill**: the type is printed, exactly as `SegWit (backup key)`, because the sweep page asks for it in these words, with "Scan to take the coins." and "Other wallets show 0." under it. Its picture is reviewed.
 6. **Which key was used**: after the sweep, a line in the README tells how to read it from the transaction. No new page.
-7. **Claude Desktop tool**: nothing yet. It follows when real coins are allowed, with a new bundle that the owner approves.
+7. **Claude Desktop tool**: nothing yet. It finds no coins on such a bill. It follows later, with a new bundle that the owner approves.
 
 ## Order
 
@@ -78,8 +87,9 @@ the look by the two design agents.
 3. Generator and bill, test networks only.
 4. **Trying it with test coins**: one bill swept, one taken back, one with the QR code covered and the key typed.
    On 2027-01-02 the owner asked Claude to do this instead, with every combination, and to make tests of it.
-5. Real bitcoin: a small change, and only after the owner says so. From then on the format is fixed.
-   Before it, "Generate Another" must ask if the backup key was never downloaded: without that file, nobody can take the coins back.
+5. Real bitcoin: DONE 2027-01-02, after the owner said yes. From now on the format is fixed.
+   Before it came the question of "Generate Another" if the backup key was never downloaded: without that file and without the bill,
+   nobody can take the coins back.
 
 ## Checks
 
@@ -100,6 +110,11 @@ the look by the two design agents.
 
 2027-01-01, the owner: the design is approved, and step 1 may begin. Real bitcoin (step 5) needs a separate yes.
 
+2027-01-02, the owner: yes to real bitcoin on these bills (step 5), once the warning for a key that was never downloaded is there.
+
 2027-01-02: step 4 is done. With real testnet4 coins, the bill's key took the coins by QR code, typed (two ways), and the backup key with the
 file; each transaction names the key that was used. The suite `segwit-bills` tries the combinations on regtest, also from a blurred picture and
 a PDF print. Not tried: real paper, a real phone camera, browsers other than Chromium.
+
+2027-01-02: step 5 is done. Mainnet bills were made on the real page and moved in all four ways, with their coins on a regtest node, where the
+scripts are the same. No real bitcoin was moved.

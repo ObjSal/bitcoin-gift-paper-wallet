@@ -6,9 +6,9 @@ Each test makes its bills on the generator page, reads the codes from the pictur
 downloaded, and moves real coins on a regtest node through the sweep and recover pages.
 What was paid, to whom and with which key is read from the block. Steps: backup_bill_steps.py.
 
-The testnet4 tests use the pages as the live site serves them, without the local server.
+The mainnet and testnet4 tests use the pages as the live site serves them, without the local server.
 An output script is the same on every network, so the coins lie on the regtest node, and
-NodeExplorer answers for mempool.space/testnet4 with what that node says.
+NodeExplorer answers for mempool.space, for both networks, with what that node says.
 
 Requires Bitcoin Core, Node, Pillow, Playwright and pypdfium2.
 
@@ -34,7 +34,7 @@ from playwright.sync_api import sync_playwright
 
 import test_segwit_backup_bills_testnet4 as by_hand
 from backup_bill_steps import (
-    KIND_NAME, NO_COINS, NODE, Bill, NodeExplorer, Person, app, assert_no_coins, backup_key, check_balance,
+    KIND_NAME, PREFIX, NO_COINS, NODE, Bill, NodeExplorer, Person, app, assert_no_coins, backup_key, check_balance,
     choose_file, coins_at, destination, details, explain, extract_result_data, fill_in, fund, import_file,
     key_used, mine, new_bill, open_coins, open_generator, open_link, press_download, press_generate,
     press_second_address, private_key_to_public_key, rpc, sats, script_of, send, type_key, wif_to_private_key)
@@ -45,7 +45,7 @@ from test_pages_static import static_host
 from test_qr_codes import Server
 
 # Guards against tests silently not running. Update when adding or removing one.
-EXPECTED_TESTS = 36
+EXPECTED_TESTS = 40
 WORKERS = 4   # browsers at the same time
 
 COIN = 1_234_567  # sats
@@ -73,13 +73,15 @@ def assert_problem(page, text, button):
 # A spend each: kind of address, number of coins, fee, and the tip on the sweep page
 SPENDS = [("P2WPKH", 1, 1, "0"), ("P2WSH", 3, 7, "0.5"), ("P2TR", 1, "low", None),
           ("P2WPKH", 4, 11, "0.1"), ("P2WSH", 1, 2, ("sats", 54_321)), ("P2TR", 3, 23, ("sats", 294))]
+MAINNET_SPENDS = [("P2WSH", 2, "low", None), ("P2WPKH", 1, 3, "0"), ("P2TR", 1, "high", ("sats", 294))]
 TESTNET4_SPENDS = [("P2WPKH", 1, "low", None), ("P2WSH", 3, "high", "0"), ("P2TR", 2, 4, ("sats", 5_000))]
 
 
 def refused_destinations(person, bill, button):
     """Old kinds of address, and one of another network. Nothing is sent, and the page goes on."""
     page = person.page
-    prefix, other = {"regtest": ("bcrt1", "testnet4"), "testnet4": ("tb1", "regtest")}[person.network]
+    prefix = f"{PREFIX[person.network]}1"
+    other = {"regtest": "testnet4", "testnet4": "mainnet", "mainnet": "testnet4"}[person.network]
     for kind, network in (("P2PKH", person.network), ("P2SH", person.network), ("P2WPKH", other)):
         page.fill("#destAddress", destination(kind, network)[0])
         page.click(button)
@@ -119,6 +121,24 @@ def test_way_kind_chosen(meet):
 
 def test_way_file(meet):
     all_spends(meet, "file", 3)
+
+
+# Mainnet bills, as the live page makes them. Their coins are on the regtest node: a script is the same there.
+
+def test_mainnet_link(meet):
+    all_spends(meet, "link", 0, "mainnet", MAINNET_SPENDS)
+
+
+def test_mainnet_second_address(meet):
+    all_spends(meet, "second address", 1, "mainnet", MAINNET_SPENDS[:2])
+
+
+def test_mainnet_kind_chosen(meet):
+    all_spends(meet, "kind chosen", 0, "mainnet", MAINNET_SPENDS[1:])
+
+
+def test_mainnet_file(meet):
+    all_spends(meet, "file", 0, "mainnet", MAINNET_SPENDS)
 
 
 def test_testnet4_link(meet):
@@ -717,17 +737,20 @@ def test_other_kinds_after_it_in_the_same_tab(meet):
 # Other networks
 # ============================================================
 
-def test_not_offered_for_mainnet(meet):
-    """Ticked for a test network, then mainnet: the page makes an ordinary bill."""
-    for network in ("testnet4", "regtest"):
+def test_ordinary_bill_unless_ticked(meet):
+    """A fresh page, and one where the box was ticked for another network: the bill is an ordinary one."""
+    for network, before in (("mainnet", None), ("mainnet", "testnet4"), ("regtest", "mainnet")):
         person = meet(network)
         page = person.page
-        open_generator(person)
-        assert page.is_visible("#segwitBackupOption"), "setup: not offered for a test network"
-        page.select_option("#networkSelect", "mainnet")
-        assert not page.is_visible("#segwitBackupOption"), "offered for mainnet"
-        bill = press_generate(person, "segwit", "mainnet")   # the kind is in the code on the picture
-        assert bill.address.startswith("bc1q") and len(bill.address) == 42
+        open_generator(person, "segwit")
+        if before:
+            page.select_option("#networkSelect", before)
+            page.check("#segwitBackupCheckbox")
+            page.select_option("#networkSelect", network)
+        assert page.is_visible("#segwitBackupOption"), f"not offered for {network}"
+        assert not page.is_checked("#segwitBackupCheckbox"), f"ticked for {network} by itself"
+        bill = press_generate(person, "segwit")   # the kind is in the code on the picture
+        assert bill.address.startswith(f"{PREFIX[network]}1q") and len(bill.address) == len(PREFIX[network]) + 40
         assert details(page)["Address Type"] == "SegWit (P2WPKH)"
         assert not page.is_visible("#downloadSegwitBackupBtn")
 
@@ -827,7 +850,8 @@ def run_test(test, browser, bases):
     people = []
 
     def meet(network):
-        people.append(Person(browser, network, bases[network], NodeExplorer() if network == "testnet4" else None))
+        explorer = None if network == "regtest" else NodeExplorer(network=network)
+        people.append(Person(browser, network, bases[network], explorer))
         return people[-1]
 
     try:
@@ -870,7 +894,8 @@ def main():
         web = Server(("127.0.0.1", 0), SharedNodeHandler)
         threading.Thread(target=web.serve_forever, daemon=True).start()
         with static_host() as (static_base, _served):
-            bases = {"regtest": f"http://127.0.0.1:{web.server_port}", "testnet4": static_base}
+            bases = {"regtest": f"http://127.0.0.1:{web.server_port}", "testnet4": static_base,
+                     "mainnet": static_base}
             waiting = queue.Queue()
             long = ("other_bills", "way", "script", "rest_")   # first, so that none of them runs alone at the end
             for test in sorted(tests, key=lambda t: not any(word in t.__name__ for word in long)):

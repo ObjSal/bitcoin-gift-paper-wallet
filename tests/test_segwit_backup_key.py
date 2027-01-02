@@ -37,7 +37,7 @@ import bitcoin_crypto as py
 VECTORS = json.loads((ROOT / "tests" / "fixtures" / "segwit_backup_vectors.json").read_text())
 
 # Guards against tests silently not running. Update when adding or removing one.
-EXPECTED_TESTS = 16
+EXPECTED_TESTS = 18
 
 COIN = 100_000_000
 FEE_RATE = 7
@@ -115,19 +115,21 @@ def js_error(name, *args, **options):
 # ============================================================
 
 class Node:
-    """A regtest node with its own port and folder, and the default policy."""
+    """A node with its own port and folder, and the default policy. None of them talks to other nodes."""
+    CHAINS = {"regtest": ["-regtest", "-fallbackfee=0.00001"], "testnet4": ["-testnet4"], "mainnet": ["-chain=main"]}
 
-    def __init__(self, folder):
+    def __init__(self, folder, network="regtest"):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
         self.folder = pathlib.Path(folder)
+        self.cookie = self.folder / {"mainnet": ""}.get(network, network) / ".cookie"
         self.process = subprocess.Popen(
-            ["bitcoind", "-regtest", f"-datadir={folder}", "-listen=0", "-fallbackfee=0.00001",
-             f"-rpcport={self.port}", "-rpcbind=127.0.0.1", "-rpcallowip=127.0.0.1"],
+            ["bitcoind", *self.CHAINS[network], f"-datadir={folder}", "-networkactive=0", "-connect=0",
+             "-listen=0", "-dnsseed=0", "-fixedseeds=0", f"-rpcport={self.port}", "-rpcbind=127.0.0.1", "-rpcallowip=127.0.0.1"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def start(self):
+    def wait(self):
         for _ in range(120):
             assert self.process.poll() is None, "bitcoind ended (is its port taken?)"
             try:
@@ -137,6 +139,9 @@ class Node:
                 time.sleep(0.25)
         else:
             raise RuntimeError("bitcoind did not start within 30 seconds")
+
+    def start(self):
+        self.wait()
         self.rpc("createwallet", "bank")
         self.rpc("generatetoaddress", 101, self.new_address())
 
@@ -150,7 +155,7 @@ class Node:
 
     def rpc(self, method, *params, wallet=None):
         # The cookie is from our folder, so a node of somebody else refuses us.
-        cookie = (self.folder / "regtest" / ".cookie").read_text()
+        cookie = self.cookie.read_text()
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         with contextlib.closing(connection):
             connection.request("POST", f"/wallet/{wallet}" if wallet else "/",
@@ -262,24 +267,87 @@ def test_vectors_bitcoin_core(node):
     assert js("descriptorChecksum", "raw(deadbeef)") == "89f8spxm", "another checksum"
 
 
+def test_vectors_and_new_keys_bitcoin_core_other_networks(_node):
+    """Core for real bitcoin and for testnet4, without any connection. Only there does Core read the
+    WIF of a mainnet backup file and give the addresses that begin with bc1."""
+    for network in ("mainnet", "testnet4"):
+        with tempfile.TemporaryDirectory(prefix="btc_segwit_backup_") as folder:
+            node = Node(folder, network)
+            try:
+                node.wait()
+                about = node.rpc("getnetworkinfo")
+                assert (about["networkactive"], about["connections"]) == (False, 0), "the node has a connection"
+                for v in VECTORS:
+                    check_with_core(node, v["address"][network], v["scriptpubkey"], v["descriptor"],
+                                    v["private_descriptor"][network])
+                check_new_keys(node, network, 4)
+                other = "testnet4" if network == "mainnet" else "mainnet"
+                try:
+                    node.rpc("getdescriptorinfo", VECTORS[0]["private_descriptor"][other])
+                except RuntimeError as error:
+                    assert str(error) == "getdescriptorinfo: error -5", "refused for another reason"
+                else:
+                    raise AssertionError("Core takes a file of another network")
+            finally:
+                node.stop()
+
+
+def test_backup_file_of_the_vectors(_node):
+    """Names, order and values of the fields, for ever. A later page may add a field: this one ignores it."""
+    for v in VECTORS:
+        bill_pub, backup = bytes.fromhex(v["bill_public_key"]), bytes.fromhex(v["backup_private_key"])
+        for network in NETWORKS:
+            address = v["address"][network]
+            right = {
+                "warning": "Whoever has this file can take the coins on this bill.",
+                "address": address, "network": network, "type": "segwit_backup",
+                "segwit_backup_private_key_wif": v["private_descriptor"][network].split("pk(")[2].split(")")[0],
+                "bill_public_key_hex": v["bill_public_key"], "script_hex": v["script"],
+                "private_descriptor": v["private_descriptor"][network]}
+            others = [other for other in NETWORKS if other != network]
+            made, name, read, *refused = js_results([
+                ("buildSegwitBackupFile", [backup, bill_pub, network]), ("segwitBackupFileName", [address]),
+                ("readSegwitBackupFile", [{**right, "added_later": 1}]),
+                *(("readSegwitBackupFile", [{**right, "network": other}]) for other in others)])
+            made = made["value"]
+            same = list(made.items()) == list(right.items())
+            assert same, f"{network}: another backup file"
+            assert name["value"] == f"segwit_backup_key_{address[:12]}.json"
+            assert "value" in read, f"{network}: the file is refused"
+            read = read["value"]
+            same = (read["address"], read["network"], read["backupPrivkey"]) == (address, network, backup)
+            assert same, f"{network}: the file is read as something else"
+            # Mainnet and the test networks never mix, and nor do two test networks.
+            for other, answer in zip(others, refused, strict=True):
+                # The keys of two test networks look the same.
+                reason = ("its address does not fit its keys" if "mainnet" not in (network, other)
+                          else "its backup key is not valid for its network")
+                assert answer == {"error": f"This backup file is damaged or was changed: {reason}. Use another "
+                                           "copy of the file."}, f"a {network} file is taken for {other}"
+
+
 def test_new_keys_agree(node):
     """JavaScript == Python == Bitcoin Core for bills made now."""
-    for made in js_results([("generateSegwitBackupAddress", ["regtest"])] * 12):
+    check_new_keys(node, "regtest", 12)
+
+
+def check_new_keys(node, network, count):
+    for made in js_results([("generateSegwitBackupAddress", [network])] * count):
         made = made["value"]
         bill, backup = bytes.fromhex(made["private_key_hex"]), bytes.fromhex(made["backup_private_key_hex"])
         bill_pub, backup_pub = py.private_key_to_public_key(bill), py.private_key_to_public_key(backup)
-        theirs = py.derive_segwit_backup_address(bill_pub, backup_pub, "regtest")
+        theirs = py.derive_segwit_backup_address(bill_pub, backup_pub, network)
         agree = made == {
             "address": theirs["address"], "script_hex": theirs["script"].hex(), "type": "segwit_backup",
             "private_key_hex": bill.hex(), "public_key_hex": bill_pub.hex(),
-            "private_key_wif": py.private_key_to_wif(bill, network="regtest"),
+            "private_key_wif": py.private_key_to_wif(bill, network=network),
             "backup_private_key_hex": py.derive_segwit_backup_privkey(bill).hex(),
             "backup_public_key_hex": backup_pub.hex(),
-            "backup_private_key_wif": py.private_key_to_wif(backup, network="regtest")}
+            "backup_private_key_wif": py.private_key_to_wif(backup, network=network)}
         assert agree, "JavaScript and Python disagree"
         check_with_core(node, made["address"], theirs["scriptpubkey"].hex(),
                         js("segwitBackupDescriptor", bill_pub, backup_pub),
-                        js("segwitBackupPrivateDescriptor", bill_pub, backup, "regtest"))
+                        js("segwitBackupPrivateDescriptor", bill_pub, backup, network))
 
 
 def test_unusable_backup_key(_node):

@@ -15,7 +15,9 @@ All of it runs in the browser. `main` is the live site: https://byteapps.com/bit
 ## What must never break
 
 - **Bills already printed.** Their links and keys must work for ever, so the format of sweep links and the meaning of the types
-  `segwit`, `taproot` and `taproot_tweaked` never change. Old bills link to the former address of the site, which forwards here.
+  `segwit`, `taproot`, `taproot_tweaked` and `segwit_backup` never change. For `segwit_backup`, that includes how the backup key is made
+  from the bill's key, the order of the keys in the script, and the backup file: see README, "SegWit Backup Key".
+  Old bills link to the former address of the site, which forwards here.
 - **The key on a bill opens the address on it.** A Taproot bill with a backup key carries the *tweaked* key, one without carries
   the untweaked key.
 - **A private key is never changed**, not even to capitals for a smaller QR code: a WIF is case-sensitive.

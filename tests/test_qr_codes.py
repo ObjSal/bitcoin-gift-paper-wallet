@@ -215,8 +215,6 @@ def test_js_bills_give_back_url_and_address(page, base):
     page.route(f"{base}/api/health", lambda route: route.fulfill(json={"status": "ok"}))
     for network in ("mainnet", "testnet4", "regtest"):
         for kind in ("segwit", "taproot", "tweaked", "segwit_backup"):
-            if (network, kind) == ("mainnet", "segwit_backup"):
-                continue  # not made for real bitcoin
             page.goto(f"{base}/index.html")
             page.click("#optSegwit" if kind.startswith("segwit") else "#optTaproot")
             if kind == "tweaked":
