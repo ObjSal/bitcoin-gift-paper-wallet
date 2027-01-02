@@ -55,4 +55,4 @@ python3 tests/run_all.py --only qr,pages
 
 A cloud session installs everything when it starts (`scripts/cloud-session.sh`). If `bitcoind` is missing, run
 `scripts/cloud-setup.sh`. GitHub runs the same suites on every pull request, and one more on Windows.
-`tests/test_ui_playwright_testnet4.py` needs a funded testnet4 key and is run by hand.
+`tests/test_ui_playwright_testnet4.py` and `tests/test_segwit_backup_bills_testnet4.py` need a funded testnet4 key and are run by hand.

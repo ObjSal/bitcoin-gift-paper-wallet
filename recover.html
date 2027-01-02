@@ -266,6 +266,9 @@
             color: #e8a0a0;
         }
 
+        .info-value.problem { color: #e8a0a0; }
+        #receiveAmount { word-break: normal; overflow-wrap: anywhere; }
+
         .info-box.warning {
             background: rgba(243, 156, 18, 0.08);
             border: 1px solid rgba(243, 156, 18, 0.25);
@@ -529,7 +532,7 @@
                 <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem;">
                     <div>
                         <div class="info-label">You will receive</div>
-                        <div class="info-value" id="receiveAmount">--</div>
+                        <div class="info-value" id="receiveAmount" aria-live="polite">--</div>
                     </div>
                     <div>
                         <div class="info-label">Fee</div>
@@ -985,6 +988,29 @@
                 : BitcoinCrypto.taprootRecoveryVsize(n, [destAddr]);
         }
 
+        // Why an amount cannot be sent to this address, or null. Without a valid address only the sign counts.
+        function amountProblem(amountSat, destAddr) {
+            if (amountSat <= 0) return 'Insufficient funds for this fee rate';
+            let limit = 0;
+            try { limit = BitcoinCrypto.dustLimit(destAddr); } catch { /* not entered yet */ }
+            if (amountSat >= limit) return null;
+            return `Only ${amountSat.toLocaleString()} sats left after the fee. ` +
+                `The smallest amount that can be sent is ${limit.toLocaleString()}.`;
+        }
+
+        // Screen readers announce every change of these texts, so an equal one is not written again.
+        function setText(id, text) {
+            const el = document.getElementById(id);
+            if (el.textContent !== text) el.textContent = text;
+        }
+
+        // Without a problem, the amount
+        function showReceiveAmount(receiveSat, problem) {
+            document.getElementById('receiveAmount').classList.toggle('problem', problem !== null);
+            setText('receiveAmount',
+                problem ?? `${receiveSat.toLocaleString()} sats (${(receiveSat / 1e8).toFixed(8)} BTC)`);
+        }
+
         function updateFeeEstimate() {
             const feeRate = getFeeRate();
             const vsize = estimateVsize();
@@ -994,20 +1020,10 @@
             document.getElementById('feeEstimate').textContent =
                 `= ${feeSat.toLocaleString()} sats (${vsize} vB)`;
 
-            if (receiveSat > 0) {
-                const btc = (receiveSat / 1e8).toFixed(8);
-                document.getElementById('receiveAmount').textContent =
-                    `${receiveSat.toLocaleString()} sats (${btc} BTC)`;
-                document.getElementById('feeAmount').textContent =
-                    `${feeSat.toLocaleString()} sats`;
-                document.getElementById('btnRecover').disabled = false;
-            } else {
-                document.getElementById('receiveAmount').textContent =
-                    'Insufficient funds for this fee rate';
-                document.getElementById('feeAmount').textContent =
-                    `${feeSat.toLocaleString()} sats`;
-                document.getElementById('btnRecover').disabled = true;
-            }
+            const problem = amountProblem(receiveSat, document.getElementById('destAddress').value.trim());
+            showReceiveAmount(receiveSat, problem);
+            document.getElementById('feeAmount').textContent = `${feeSat.toLocaleString()} sats`;
+            document.getElementById('btnRecover').disabled = problem !== null;
         }
 
         async function recover() {
@@ -1020,6 +1036,10 @@
             try {
                 const { hrp } = BitcoinCrypto.bech32Decode(destAddr);
                 const expectedHrp = BitcoinCrypto._networkHrp(state.network);
+                if (hrp === null) {
+                    alert(`This is not a valid "${expectedHrp}1..." address. Other kinds of address cannot be used here.`);
+                    return;
+                }
                 if (hrp !== expectedHrp) {
                     const networkNames = { bc: 'mainnet', tb: 'testnet4', bcrt: 'regtest' };
                     alert(`Address prefix "${hrp}" does not match the selected network (${state.network}). ` +
@@ -1046,8 +1066,9 @@
                 const feeSat = vsize * feeRate;
                 const amountSat = state.totalSat - feeSat;
 
-                if (amountSat <= 0) {
-                    alert('Insufficient funds for this fee rate.');
+                const problem = amountProblem(amountSat, destAddr);
+                if (problem) {
+                    alert(problem);
                     return;
                 }
 

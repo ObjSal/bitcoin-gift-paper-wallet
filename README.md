@@ -155,13 +155,13 @@ Workflow: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 |-----|----------------|
 | **Unit & MCP** | In-browser JS crypto suite (via Playwright runner), Python crypto tests, QR codes read back, server security tests, MCP server tests |
 | **GitHub Pages static** | Serves the site under `/bitcoin-gift-paper-wallet/` with **no Python backend**, mocks `mempool.space`, and checks the generate, sweep and recover flows through signing and a mocked broadcast, plus the live-site security fixes (key only in the QR fragment, legacy `?wif=` cleanup, CSP) |
-| **Regtest** | Installs a verified Bitcoin Core release, then runs the spending, SegWit backup key, Playwright UI, bill rescue, and MCP E2E suites |
+| **Regtest** | Installs a verified Bitcoin Core release, then runs the spending, SegWit backup key (format, and bills in the browser), Playwright UI, bill rescue, and MCP E2E suites |
 | **Windows file opener** | Opens a bill through the Node MCP server on Windows and checks that shell characters in its name are not run as commands |
 | **All checks passed** | Gate job that only succeeds when every job above is green |
 
 Every suite also fails if it runs a different number of tests than it expects, so update the expected count when you add or remove one.
 
-Skipped in CI (needs a funded private key outside CI): `tests/test_ui_playwright_testnet4.py`.
+Skipped in CI (they need a funded private key outside CI): `tests/test_ui_playwright_testnet4.py` and `tests/test_segwit_backup_bills_testnet4.py`.
 
 No CI test contacts `mempool.space`: the Pages and MCP server tests use canned responses, and the regtest suites use a local Bitcoin Core node.
 
@@ -192,6 +192,9 @@ python3 tests/test_regtest_spending.py
 # SegWit bill with a separate backup key: format and spending (requires Bitcoin Core, Node)
 python3 tests/test_segwit_backup_key.py
 
+# The same bills in the browser: picture, PDF, every way in, mix-ups (requires Bitcoin Core, Node, requirements.txt)
+python3 tests/test_segwit_backup_bills.py
+
 # Playwright browser UI test (requires Bitcoin Core + Playwright)
 pip install playwright && playwright install chromium
 python3 tests/test_ui_playwright.py
@@ -201,6 +204,11 @@ python3 tests/test_broken_bill_rescue.py
 
 # Testnet4 browser UI test (manual; requires pre-funded testnet4 address — not in CI)
 python3 tests/test_ui_playwright_testnet4.py --wif "cXXX..." --address "tb1q..."
+
+# SegWit bills with a backup key and real testnet4 coins (manual; keys are saved outside the repository)
+# The funding key is read from TESTNET4_WIF and TESTNET4_ADDRESS, or from a file with these two lines (--key-file)
+python3 tests/test_segwit_backup_bills_testnet4.py --save-to ~/testnet4-bills
+python3 tests/test_segwit_backup_bills_testnet4.py --save-to ~/testnet4-bills --finish   # after a stopped run
 
 # Node.js MCP server tests (requires npm ci in mcp/)
 cd mcp && npm ci && cd ..
@@ -380,6 +388,9 @@ tests/
     test_pages_static.py            # GitHub Pages static-site simulation
     test_regtest_spending.py        # On-chain spending tests
     test_segwit_backup_key.py       # SegWit bill with a separate backup key (regtest)
+    test_segwit_backup_bills.py     # The same bills in the browser (regtest)
+    test_segwit_backup_bills_testnet4.py  # The same with real testnet4 coins (manual / not in CI)
+    backup_bill_steps.py            # The steps that these two share
     test_ui_playwright.py           # Playwright browser UI test (regtest)
     test_broken_bill_rescue.py      # Rescue steps of docs/broken_private_key_qr.md (regtest)
     test_ui_playwright_testnet4.py  # Testnet4 Playwright test (manual / not in CI)

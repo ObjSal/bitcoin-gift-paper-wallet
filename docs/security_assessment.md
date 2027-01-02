@@ -193,8 +193,8 @@ The findings are organized by category, with severity ratings and specific file/
 **Finding 3.2.1: No minimum output value (dust limit) check**
 - Severity: Low
 - Files: `sweep.html`, `recover.html`
-- The sweep/recover logic checks `amountSat <= 0` but does not check for the Bitcoin dust limit (typically 546 satoshis for P2WPKH, 330 for P2TR). If the user sets a fee rate such that the output is below dust, the transaction would be rejected by nodes but the user would get an unhelpful error message.
-- Mitigation: Add a dust limit check (e.g., output must be >= 546 sats) and show a clear message.
+- **Fixed.** The pages checked only `amountSat <= 0`, so nodes refused a smaller output as dust and the user saw their error text. This also hit the default tip on a bill with less than 29,697 sats.
+- Now `dustLimit()` in `bitcoin_crypto.js` gives the limit of each address (294 sats for P2WPKH, 330 for P2WSH and P2TR). A smaller tip is left out and its sats go to the recipient. A smaller rest is refused with a message before anything is signed.
 
 **Finding 3.2.2: Vsize estimation is hardcoded approximation**
 - Severity: Low
@@ -415,7 +415,7 @@ The findings are organized by category, with severity ratings and specific file/
 
 5. **Validate address format** before passing to bitcoin-cli in server endpoints.
 
-6. **Add dust limit checking** in sweep/recover fee calculations.
+6. **Add dust limit checking** in sweep/recover fee calculations. (Done, see 3.2.1.)
 
 7. **Recommend incognito/private browsing** in the security notice to mitigate browser extension risks.
 
