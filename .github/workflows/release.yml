@@ -172,9 +172,21 @@ jobs:
               echo "::notice::$tag is published already. Nothing was changed."
               exit 0
             fi
-            echo "::error::There is a draft $tag, maybe from a run that failed. Delete it, then start this workflow again."
+            echo "::error::There is a draft $tag, maybe from a run that failed. The owner has to delete it; then start this workflow again."
             exit 1
           fi
+
+          # A lower number would become the latest version, and an old tag would keep its old commit.
+          tags="$(gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name')"
+          highest="$(printf '%s\n' "$tags" "$tag" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+          if grep -qxF "$tag" <<< "$tags" || [ "$highest" != "$tag" ]; then
+            echo "::error::$tag is not higher than every version so far"
+            exit 1
+          fi
+
+          # There was no draft of this version, so one that is left after a failure is from this run.
+          trap 'for id in $(find_release | jq -r "select(.draft) | .id"); do
+            gh api -X DELETE "repos/$GH_REPO/releases/$id" || echo "::error::A draft $tag is left"; done' EXIT
 
           # A draft first: it becomes public only if GitHub holds exactly the tested file, and nothing beside it.
           gh release create "$tag" "$file" --draft --target "$GITHUB_SHA" \

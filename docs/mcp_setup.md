@@ -165,7 +165,8 @@ GitHub builds and publishes the bundle. It takes one pull request:
    repository, and runs the MCP tests with it. To try that bundle, download `bundle` from the run and unpack it.
 2. Merge it, only after the owner said yes to this version: **the merge publishes it**. `release.yml` builds and tests the bundle
    again, from `main`, and publishes that file. Its checksum differs from the one of the pull request. If anything fails, nothing is
-   published: fix it, delete the draft if one was left, and start the workflow "Release" by hand.
+   published. Start the workflow "Release" on `main` by hand, or fix the cause in a new pull request and ask the owner again. If a
+   draft was left, the owner has to delete it first, on the Releases page.
 
 A published release is never changed. GitHub does not know who approved: whoever can merge to `main` can publish.
 
