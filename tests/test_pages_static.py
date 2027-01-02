@@ -15,6 +15,8 @@ Usage:
     python3 tests/test_pages_static.py
 """
 
+import functools
+import itertools
 import json
 import pathlib
 import sys
@@ -1151,6 +1153,12 @@ def test_wrong_kind_of_key_is_refused(site):
             page.get_by_text(after_offer[message], exact=True).wait_for()
             assert page.evaluate("() => state.addressType") == "segwit"
             page.click("#cardStep2 button:has-text('Start Over')")
+        # A link that names another network than that of its key
+        for wif, named, message in ((wifs[0], "testnet4", mainnet), (wifs[2], "mainnet", network)):
+            page.goto("about:blank")
+            page.goto(f"{site.base}/sweep.html#wif={wif}&network={named}&type=segwit_backup")
+            expect_alert(site, page, lambda: page.click("#btnDerive"), f"Error: {message}")
+            assert page.is_visible("#cardStep1")
         asked = [url for _m, url, _b in site.mempool if bill["address"] in url]
         assert not asked and not site.broadcasts()
 
@@ -1317,7 +1325,11 @@ WATCH_GENERATOR = """() => {
         return write.call(this, text, x, ...rest);
     };
 }"""
-BACKUP_KEY_BILL = ["generateSegwitBackupAddress", "testnet4"], ["segwit_backup", False, "testnet4"]
+
+
+def backup_key_made(network):
+    """What make() returns for a bill with a separate backup key"""
+    return ["generateSegwitBackupAddress", network], ["segwit_backup", False, network]
 
 
 def open_watched(page, site, regtest=False):
@@ -1348,18 +1360,19 @@ def details_of(page):
 
 
 def test_choice_of_a_backup_key_after_every_switch(site):
-    """It exists for SegWit on a test network, and every switch of type or network clears it."""
+    """It exists for SegWit on every network, off by default, and every switch of type or network clears it."""
     def state(page):
         return page.is_visible(CHOICE), page.is_checked(TICK)
 
     with site.page() as page:
         open_watched(page, site, regtest=True)
-        assert state(page) == (False, False), "offered for mainnet"
+        assert page.input_value("#networkSelect") == "mainnet", "setup: another network at the start"
+        assert state(page) == (True, False), "not offered for mainnet, or on by default"
         switches = {"mainnet": lambda: page.select_option("#networkSelect", "mainnet"),
                     "testnet4": lambda: page.select_option("#networkSelect", "testnet4"),
                     "regtest": lambda: page.select_option("#networkSelect", "regtest"),
                     "segwit": lambda: page.click("#optSegwit"), "taproot": lambda: page.click("#optTaproot")}
-        for network in ("testnet4", "regtest"):
+        for network in ("mainnet", "testnet4", "regtest"):
             for name, switch in switches.items():
                 if name in (network, "segwit"):
                     continue  # no switch
@@ -1369,7 +1382,7 @@ def test_choice_of_a_backup_key_after_every_switch(site):
                 page.uncheck(TICK)
                 page.check(TICK)
                 switch()
-                assert state(page) == (name in ("testnet4", "regtest"), False), f"{network}, then {name}"
+                assert state(page) == (name != "taproot", False), f"{network}, then {name}"
                 # Back again: still clear
                 page.click("#optSegwit")
                 switches[network]()
@@ -1392,46 +1405,85 @@ def test_choice_of_a_backup_key_after_every_switch(site):
         wait_until_held(page, probes)
         probes[0].continue_()
         page.wait_for_selector('#networkSelect option[value="regtest"]', state="detached")
-        assert page.input_value("#networkSelect") == "mainnet" and state(page) == (False, False)
+        assert page.input_value("#networkSelect") == "mainnet" and state(page) == (True, False)
 
 
-def test_no_backup_key_bill_for_mainnet(site):
-    refusal = ("Generation failed: A bill with a separate backup key can only be made for a test network. "
-               "Reload the page and try again.")
+def test_choice_is_there_before_the_scripts(site):
+    """The button below it must not move under a finger, and an early tick must count."""
+    def button_top(page):
+        return page.evaluate("() => document.getElementById('generateBtn').getBoundingClientRect().top + scrollY")
+
+    for width, network in itertools.product((360, 390, 820, 1280), ("mainnet", "testnet4")):
+        with site.page() as page:
+            page.set_viewport_size({"width": width, "height": 800})
+            scripts, probes, late = [], [], []
+            page.route("**/js/*.js", lambda route: route.continue_() if late else scripts.append(route))
+            page.route(f"**{HEALTH_PROBE}", lambda route: probes.append(route))
+            page.goto(f"{site.base}/", wait_until="commit")
+            page.wait_for_selector("#generateBtn", state="attached")
+            wait_until_held(page, scripts)  # the page's own script comes after it, so it has not run
+            page.evaluate("() => document.fonts.ready.then(() => null)")
+            assert page.evaluate("() => typeof updateSegwitBackupOption") == "undefined", "setup: scripts ran"
+            assert page.is_visible(CHOICE), "not offered before the scripts"
+            early = button_top(page)
+            page.select_option("#networkSelect", network)
+            page.check(TICK)
+            late.append(True)
+            for route in scripts:
+                route.continue_()
+            page.wait_for_load_state("load")
+            assert page.is_visible(CHOICE) and page.is_checked(TICK), f"{width}: the early tick was lost"
+            assert button_top(page) == early, f"{width}: the button moved when the scripts ran"
+            # After the probe the faucet link goes, which can shorten the links at the top (as before this
+            # choice existed). So compare with the network list, which stands above the choice.
+            def gap():
+                return page.evaluate("""() => document.getElementById('generateBtn').getBoundingClientRect().top
+                    - document.getElementById('networkSelect').getBoundingClientRect().top""")
+            before = gap()
+            wait_until_held(page, probes)
+            probes[0].continue_()
+            page.wait_for_selector('#networkSelect option[value="regtest"]', state="detached")
+            assert page.is_checked(TICK), f"{width}: the early tick was lost after the probe"
+            assert gap() == before, f"{width}: the choice changed its height after the probe"
+            page.evaluate(WATCH_GENERATOR)
+            assert make(page) == backup_key_made(network), "another kind of bill than is shown"
+
+
+def test_backup_key_bill_for_mainnet_only_when_ticked(site):
+    refusal = ("Generation failed: A separate backup key is only available for SegWit bills on the networks "
+               "in the list. Reload the page and try again.")
     ordinary = ["generateSegwitAddress", "mainnet"], ["segwit", False, "mainnet"]
     with site.page() as page:
         open_watched(page, site)
-        # By the controls of the page: an ordinary bill
+        # By the controls of the page
+        assert make(page) == ordinary, "another kind without a choice"
+        assert len(details_of(page)["Address"]) == 42
+        page.check(TICK)
+        assert make(page) == backup_key_made("mainnet")
+        address = details_of(page)["Address"]
+        assert address.startswith("bc1q") and len(address) == 62
         page.select_option("#networkSelect", "testnet4")
         page.check(TICK)
         page.select_option("#networkSelect", "mainnet")
-        assert make(page) == ordinary
-        assert details_of(page)["Address"].startswith("bc1q") and len(details_of(page)["Address"]) == 42
-        page.select_option("#networkSelect", "testnet4")
-        page.check(TICK)
-        assert make(page) == BACKUP_KEY_BILL
-        page.select_option("#networkSelect", "mainnet")
-        with page.expect_download():  # else the page asks before it replaces this bill
+        with page.expect_download():  # else the page asks before it replaces the bill with a backup key
             page.click(BACKUP_KEY)
-        assert make(page, ".new-btn") == ordinary, "Generate Another"
+        assert make(page, ".new-btn") == ordinary, "ticked for testnet4, then mainnet"
 
         # Past the controls: refused before a key is made
-        for name, force in (
-                ("box ticked by a script", "() => { document.querySelector('#segwitBackupCheckbox').checked = true; }"),
-                ("network without an event", """() => {
-                    document.querySelector('#segwitBackupCheckbox').checked = true;
-                    document.querySelector('#networkSelect').value = 'mainnet'; }"""),
-                ("with Taproot", """() => { selectType('taproot');
-                    document.querySelector('#networkSelect').value = 'testnet4';
-                    document.querySelector('#segwitBackupCheckbox').checked = true; }"""),
-                ("no network", """() => { selectType('segwit');
-                    document.querySelector('#networkSelect').value = '';
-                    document.querySelector('#segwitBackupCheckbox').checked = true; }""")):
-            page.evaluate(force)
+        for kind, network in (("taproot", "mainnet"), ("taproot", "testnet4"), ("segwit", ""), ("segwit", "testnet3"),
+                              ("segwit", "signet"), ("segwit", "Mainnet"), ("segwit", "constructor")):
+            page.evaluate("""([kind, network]) => {
+                selectType(kind);
+                const select = document.querySelector('#networkSelect');
+                if (network && !select.querySelector(`[value="${network}"]`)) select.add(new Option(network, network));
+                select.value = network;
+                document.querySelector('#segwitBackupCheckbox').checked = true;
+            }""", [kind, network])
+            assert page.input_value("#networkSelect") == network, "setup: another network"
             made = page.evaluate("() => window.__made.length")
             page.wait_for_selector("#generateBtn:not([disabled])")
             expect_alert(site, page, lambda: page.click("#generateBtn"), refusal)
-            assert page.evaluate("() => window.__made.length") == made, f"{name}: a key was made"
+            assert page.evaluate("() => window.__made.length") == made, f"{kind}, {network}: a key was made"
             page.wait_for_selector("#generateBtn:not([disabled])")
 
 
@@ -1443,31 +1495,52 @@ def test_backup_key_bill_follows_the_choices_at_the_click(site):
         with page.expect_response(lambda r: HEALTH_PROBE in r.url):
             page.goto(f"{site.base}/", wait_until="domcontentloaded")
         page.evaluate(WATCH_GENERATOR)
-        page.select_option("#networkSelect", "testnet4")
         page.check(TICK)
         page.click("#generateBtn")
-        page.select_option("#networkSelect", "mainnet")
+        page.select_option("#networkSelect", "testnet4")
         page.click("#optTaproot")
         assert_waiting(page)
         wait_until_held(page, held)
         held[0].continue_()
         page.wait_for_selector("#results.visible")
-        assert page.evaluate("() => [window.__made, window.__bills]") == [[v] for v in BACKUP_KEY_BILL]
+        assert page.evaluate("() => [window.__made, window.__bills]") == [[v] for v in backup_key_made("mainnet")]
         assert len(details_of(page)["Address"]) == 62
         assert_backup_buttons(page, BACKUP_KEY)
 
 
+ONE_KEY_NOTICE = (
+    "Security Notice: This wallet was generated using cryptographically secure random entropy. The private key "
+    "shown above gives full control over any Bitcoin sent to the address. Never share the private key \u2014 anyone "
+    "with access to it can spend the funds. Print the bill and store the private key securely. For maximum "
+    "security, generate wallets on an offline/air-gapped computer.")
+TWO_KEY_NOTICE = (
+    "Security Notice: This wallet was generated using cryptographically secure random entropy. The private key "
+    "on the bill and the backup key file each give full control over any Bitcoin sent to this address. Anyone "
+    "who has one of them can spend the funds. Print the bill and store the private key securely. For maximum "
+    "security, generate wallets on an offline/air-gapped computer.")
+
+
+def security_notice(page):
+    return " ".join(page.inner_text(".security-notice").split())
+
+
 def test_backup_key_bill_and_its_file(site):
+    for network in ("mainnet", "testnet4"):
+        bill_and_its_file(site, network)
+
+
+def bill_and_its_file(site, network):
     with site.page() as page, tempfile.TemporaryDirectory() as folder:
         asked = []
         page.on("request", lambda r: asked.append(f"{r.url} {r.post_data or ''}"))
         open_watched(page, site)
-        page.select_option("#networkSelect", "testnet4")
+        page.select_option("#networkSelect", network)
         page.check(TICK)
         secrets, addresses = [], []
         for button in ("#generateBtn", ".new-btn"):  # the choice stays for another one
-            assert make(page, button) == BACKUP_KEY_BILL
+            assert make(page, button) == backup_key_made(network)
             assert_backup_buttons(page, BACKUP_KEY)
+            assert security_notice(page) == TWO_KEY_NOTICE, "notice for a bill with two keys"
             rows = details_of(page)
             assert list(rows) == ["Address", "Address Type", "Private Key (WIF) — ON BILL", "Private Key (Hex)"]
             assert rows["Address Type"] == "SegWit (backup key)"
@@ -1478,12 +1551,13 @@ def test_backup_key_bill_and_its_file(site):
             assert paths[0].read_bytes() == paths[1].read_bytes()
             file = json.loads(paths[0].read_text())
             # What the code of the site computes from the key on the bill alone
-            right = page.evaluate("""wif => {
+            right = page.evaluate("""([wif, network]) => {
                 const C = BitcoinCrypto;
-                const d = C.deriveSegwitBackupFromBillKey(C.segwitBackupKeyFromWif(wif, 'testnet4'), 'testnet4');
-                return C.buildSegwitBackupFile(d.backupPrivkey, d.billPubkey, 'testnet4');
-            }""", rows["Private Key (WIF) — ON BILL"])
-            same = file == right and list(file) == list(right) and file["address"] == rows["Address"]
+                const d = C.deriveSegwitBackupFromBillKey(C.segwitBackupKeyFromWif(wif, network), network);
+                return C.buildSegwitBackupFile(d.backupPrivkey, d.billPubkey, network);
+            }""", [rows["Private Key (WIF) — ON BILL"], network])
+            same = file == right and list(file) == list(right) and file["address"] == rows["Address"] \
+                and file["network"] == network
             assert same, "the file does not belong to the key on the bill"
             bill_keys = [rows["Private Key (WIF) — ON BILL"], rows["Private Key (Hex)"]]
             clean = not any(key in paths[0].read_text() for key in bill_keys)
@@ -1504,6 +1578,7 @@ def test_backup_key_bill_and_its_file(site):
             made, bill = make(page)
             assert made[0] != "generateSegwitBackupAddress" and bill[0] != "segwit_backup"
             assert_backup_buttons(page, button)
+            assert security_notice(page) == ONE_KEY_NOTICE, "the notice of the bill before is left"
             kept = page.evaluate("() => JSON.stringify(currentWallet)") + page.content()
             if button:
                 kept += save(page, button, folder).read_text()
@@ -1525,10 +1600,10 @@ def test_texts_on_every_kind_of_bill(site):
     note = ["SegWit (backup key)", "Scan to take the coins.", "Other wallets show 0."]
     with site.page() as page:
         open_watched(page, site)
-        page.select_option("#networkSelect", "testnet4")
-        for kind, prepare in (("segwit", lambda: None), ("segwit_backup", lambda: page.check(TICK)),
-                              ("taproot", lambda: page.click("#optTaproot")),
-                              ("tweaked", lambda: page.check("#backupCheckbox"))):
+        kinds = (("segwit", lambda: page.click("#optSegwit")), ("segwit_backup", lambda: page.check(TICK)),
+                 ("taproot", lambda: page.click("#optTaproot")), ("tweaked", lambda: page.check("#backupCheckbox")))
+        for network, (kind, prepare) in itertools.product(("mainnet", "testnet4"), kinds):
+            page.select_option("#networkSelect", network)
             prepare()
             make(page)
             if kind == "segwit_backup":
@@ -1559,11 +1634,23 @@ TEXT = ("A new bill replaces this one, and its backup key is then gone for ever.
 LOOK = "Is the backup key file in your Downloads folder? Then move it somewhere safe."
 
 
-def unsaved_bill(page, site):
+def on_both_networks(test):
+    """For real bitcoin, where it matters most, and for a test network."""
+    @functools.wraps(test)
+    def run(site):
+        for network in ("mainnet", "testnet4"):
+            try:
+                test(site, network)
+            except Exception as error:
+                raise AssertionError(f"{network}: {error}") from error
+    return run
+
+
+def unsaved_bill(page, site, network):
     open_watched(page, site)
-    page.select_option("#networkSelect", "testnet4")
+    page.select_option("#networkSelect", network)
     page.check(TICK)
-    assert make(page) == BACKUP_KEY_BILL
+    assert make(page) == backup_key_made(network)
 
 
 def snapshot(page):
@@ -1627,10 +1714,11 @@ def contrast_of(page, selector):
     }""", selector)
 
 
-def test_unsaved_backup_key_is_asked_about_first(site):
+@on_both_networks
+def test_unsaved_backup_key_is_asked_about_first(site, network):
     with site.page() as page:
         page.set_viewport_size({"width": 360, "height": 700})
-        unsaved_bill(page, site)
+        unsaved_bill(page, site, network)
         assert not page.is_visible(QUESTION), "asked without a press"
         before = snapshot(page)
         for button in ASKERS:
@@ -1661,17 +1749,19 @@ def test_unsaved_backup_key_is_asked_about_first(site):
             page.click(CANCEL)
 
 
-def test_going_on_without_the_backup_key_makes_one_bill(site):
+@on_both_networks
+def test_going_on_without_the_backup_key_makes_one_bill(site, network):
     """The choices on the page at that moment count, also when they were changed after the question."""
+    other = "testnet4" if network == "mainnet" else "mainnet"
     for button in ASKERS:
         for change, expected in (
-                (lambda page: None, BACKUP_KEY_BILL),
+                (lambda page: None, backup_key_made(network)),
                 (lambda page: page.click("#optTaproot"),
-                 (["generateTaprootAddress", "testnet4"], ["taproot", False, "testnet4"])),
-                (lambda page: page.select_option("#networkSelect", "mainnet"),
-                 (["generateSegwitAddress", "mainnet"], ["segwit", False, "mainnet"]))):
+                 (["generateTaprootAddress", network], ["taproot", False, network])),
+                (lambda page: page.select_option("#networkSelect", other),
+                 (["generateSegwitAddress", other], ["segwit", False, other]))):
             with site.page() as page:
-                unsaved_bill(page, site)
+                unsaved_bill(page, site, network)
                 old = shown_address(page)
                 page.click(button)
                 change(page)
@@ -1685,12 +1775,13 @@ def test_going_on_without_the_backup_key_makes_one_bill(site):
                 assert shown_address(page) != old and not page.is_visible(QUESTION)
 
 
-def test_after_a_download_from_the_question(site):
+@on_both_networks
+def test_after_a_download_from_the_question(site, network):
     """The question stays and asks to look for the file. Nothing is replaced until the person says so."""
     for button in ASKERS:
         for choice in ("make", "again", "stay", "escape", "the same button"):
             with site.page() as page, tempfile.TemporaryDirectory() as folder:
-                unsaved_bill(page, site)
+                unsaved_bill(page, site, network)
                 old = shown_address(page)
                 page.click(button)
                 with page.expect_download() as download:
@@ -1719,30 +1810,32 @@ def test_after_a_download_from_the_question(site):
                 if choice != "the same button":
                     assert not page.is_visible(QUESTION) and focused(page, button), "not closed, or no focus back"
                     assert shown_address(page) == old
-                assert make(page, button) == BACKUP_KEY_BILL, "asked again after the download"
+                assert make(page, button) == backup_key_made(network), "asked again after the download"
                 assert not page.is_visible(QUESTION)
                 # The next bill has another key, which was not downloaded.
                 page.click(button)
                 assert_asked(page, button)
 
 
-def test_no_question_after_a_download_under_the_bill(site):
+@on_both_networks
+def test_no_question_after_a_download_under_the_bill(site, network):
     for button in ASKERS:
         for open_first in (False, True):
             with site.page() as page, tempfile.TemporaryDirectory() as folder:
-                unsaved_bill(page, site)
+                unsaved_bill(page, site, network)
                 old = shown_address(page)
                 if open_first:
                     page.click(button)
                 assert json.loads(save(page, BACKUP_KEY, folder).read_text())["address"] == old
                 assert not page.is_visible(QUESTION), "a question after this download"
-                assert make(page, button) == BACKUP_KEY_BILL and not page.is_visible(QUESTION)
+                assert make(page, button) == backup_key_made(network) and not page.is_visible(QUESTION)
 
 
-def test_download_that_fails_does_not_count(site):
+@on_both_networks
+def test_download_that_fails_does_not_count(site, network):
     for button in (DOWNLOAD, BACKUP_KEY):
         with site.page() as page, tempfile.TemporaryDirectory() as folder:
-            unsaved_bill(page, site)
+            unsaved_bill(page, site, network)
             page.click(".new-btn")
             page.evaluate("""() => { window.__Blob = Blob;
                 window.Blob = function () { throw new Error('no room for a file'); }; }""")
@@ -1761,9 +1854,10 @@ def test_download_that_fails_does_not_count(site):
             assert path.name == f"segwit_backup_key_{shown_address(page)[:12]}.json", "counted before"
 
 
-def test_failed_new_bill_keeps_the_old_one_and_its_question(site):
+@on_both_networks
+def test_failed_new_bill_keeps_the_old_one_and_its_question(site, network):
     with site.page() as page, tempfile.TemporaryDirectory() as folder:
-        unsaved_bill(page, site)
+        unsaved_bill(page, site, network)
         before = snapshot(page)[2:]
         page.evaluate("""() => { window.__draw = BillGenerator.generateBillDataURL;
             BillGenerator.generateBillDataURL = () => { throw new Error('no picture'); }; }""")
@@ -1780,9 +1874,10 @@ def test_failed_new_bill_keeps_the_old_one_and_its_question(site):
         assert file["address"] == shown_address(page), "the file is for another bill than is shown"
 
 
-def test_held_enter_does_not_run_through_the_question(site):
+@on_both_networks
+def test_held_enter_does_not_run_through_the_question(site, network):
     with site.page() as page:
-        unsaved_bill(page, site)
+        unsaved_bill(page, site, network)
         downloads = []
         page.on("download", downloads.append)
 
@@ -1806,9 +1901,10 @@ def test_held_enter_does_not_run_through_the_question(site):
         page.keyboard.up("Enter")
 
 
-def test_recovery_link_of_the_note_keeps_the_bill(site):
+@on_both_networks
+def test_recovery_link_of_the_note_keeps_the_bill(site, network):
     with site.page() as page:
-        unsaved_bill(page, site)
+        unsaved_bill(page, site, network)
         before = snapshot(page)
         with page.expect_popup() as popup:
             page.click("#segwitBackupNote a")
@@ -1821,10 +1917,62 @@ def test_recovery_link_of_the_note_keeps_the_bill(site):
         assert_unchanged(page, before)
 
 
-def test_no_question_for_other_kinds(site):
+OLD_LEAD = "Download the backup key now: this page does not show it."
+NEW_LEAD = "This page does not show the backup key: keep the file."
+
+
+def top_links(page):
+    """[target, rel] of each link at the top"""
+    return page.eval_on_selector_all(".nav-links a", "all => all.map(a => [a.target, a.rel])")
+
+
+@on_both_networks
+def test_note_and_top_links_follow_the_download(site, network):
+    new_tab, same_tab = [["_blank", "noopener"]] * 4, [["", ""]] * 4
+    for download in (DOWNLOAD, BACKUP_KEY):  # in the question, and under the bill
+        with site.page() as page:
+            open_watched(page, site)
+            assert top_links(page) == same_tab, "before a bill"
+            page.select_option("#networkSelect", network)
+            make(page)
+            assert top_links(page) == same_tab, "ordinary bill"
+            page.check(TICK)
+            for _bill in range(2):  # the second one starts over
+                make(page)
+                assert top_links(page) == new_tab, "a top link would leave the bill"
+                assert page.inner_text("#segwitBackupNote strong") == OLD_LEAD
+                before = snapshot(page)
+                with page.expect_popup() as popup:
+                    page.click(".nav-links >> text=Sweep Funds")
+                popup.value.wait_for_load_state("networkidle")
+                assert popup.value.url == f"{site.base}/sweep.html"
+                popup.value.close()
+                assert_unchanged(page, before)
+                if download == DOWNLOAD:
+                    page.click(".new-btn")
+                with page.expect_download():
+                    page.click(download)
+                assert top_links(page) == same_tab, "not as before after the download"
+                assert page.inner_text("#segwitBackupNote strong") == NEW_LEAD
+                if download == DOWNLOAD:
+                    page.click(STAY)
+            page.uncheck(TICK)
+            make(page)
+            assert top_links(page) == same_tab, "another kind after it"
+    with site.page() as page:  # replaced without the download
+        unsaved_bill(page, site, network)
+        page.uncheck(TICK)
+        page.click(".new-btn")
+        page.click(GO_ON)
+        page.wait_for_function("() => window.__bills.length === 2")
+        assert top_links(page) == same_tab, "another kind in its place"
+
+
+@on_both_networks
+def test_no_question_for_other_kinds(site, network):
     with site.page() as page:
         open_watched(page, site)
-        page.select_option("#networkSelect", "testnet4")
+        page.select_option("#networkSelect", network)
         page.check(TICK)  # chosen, but no bill yet
         page.uncheck(TICK)
         for prepare in (lambda: None, lambda: page.click("#optTaproot"), lambda: page.check("#backupCheckbox")):
@@ -1835,7 +1983,7 @@ def test_no_question_for_other_kinds(site):
         # The new choice alone asks nothing: the bill on the page counts.
         page.click("#optSegwit")
         page.check(TICK)
-        assert make(page, ".new-btn") == BACKUP_KEY_BILL and not page.is_visible(QUESTION)
+        assert make(page, ".new-btn") == backup_key_made(network) and not page.is_visible(QUESTION)
 
 
 def warns(page):
@@ -1846,7 +1994,8 @@ def warns(page):
         return e.defaultPrevented; }""")
 
 
-def test_leave_question_only_while_the_backup_key_is_unsaved(site):
+@on_both_networks
+def test_leave_question_only_while_the_backup_key_is_unsaved(site, network):
     def reload_asks(page):
         """Try to reload and stay; True if the browser asked."""
         asked = []
@@ -1862,7 +2011,7 @@ def test_leave_question_only_while_the_backup_key_is_unsaved(site):
 
     with site.page() as page:
         open_watched(page, site)
-        page.select_option("#networkSelect", "testnet4")
+        page.select_option("#networkSelect", network)
         assert not warns(page), "before a bill"
         make(page)
         assert not warns(page), "ordinary SegWit bill"
@@ -1877,7 +2026,7 @@ def test_leave_question_only_while_the_backup_key_is_unsaved(site):
         assert not warns(page) and not reload_asks(page), "asked after the download"
     for prepare in (lambda page: page.uncheck(TICK), lambda page: page.click("#optTaproot")):
         with site.page() as page:
-            unsaved_bill(page, site)
+            unsaved_bill(page, site, network)
             prepare(page)
             assert warns(page), "the bill on the page is still unsaved"
             page.click(".new-btn")
@@ -1886,9 +2035,10 @@ def test_leave_question_only_while_the_backup_key_is_unsaved(site):
             assert not warns(page) and not reload_asks(page), "asked for another kind of bill"
 
 
-def test_backup_key_question_by_keyboard(site):
+@on_both_networks
+def test_backup_key_question_by_keyboard(site, network):
     with site.page() as page:
-        unsaved_bill(page, site)
+        unsaved_bill(page, site, network)
         for button in ASKERS:
             before = snapshot(page)
             page.focus(button)
@@ -2117,7 +2267,8 @@ TESTS = [
     test_backup_file_takes_the_coins_back,
     test_changed_backup_file_is_refused,
     test_choice_of_a_backup_key_after_every_switch,
-    test_no_backup_key_bill_for_mainnet,
+    test_choice_is_there_before_the_scripts,
+    test_backup_key_bill_for_mainnet_only_when_ticked,
     test_backup_key_bill_follows_the_choices_at_the_click,
     test_backup_key_bill_and_its_file,
     test_texts_on_every_kind_of_bill,
@@ -2129,6 +2280,7 @@ TESTS = [
     test_failed_new_bill_keeps_the_old_one_and_its_question,
     test_held_enter_does_not_run_through_the_question,
     test_recovery_link_of_the_note_keeps_the_bill,
+    test_note_and_top_links_follow_the_download,
     test_no_question_for_other_kinds,
     test_leave_question_only_while_the_backup_key_is_unsaved,
     test_backup_key_question_by_keyboard,

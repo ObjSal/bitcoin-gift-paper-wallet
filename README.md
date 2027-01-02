@@ -118,9 +118,9 @@ An ordinary SegWit bill has no second key. **Download Backup** saves `bill_priva
 - **Whoever has the file can take the coins** until the recipient moves them. Move it somewhere safe: the Downloads folder is often copied to a cloud service.
 - **To get the coins back**: enter the key from the file on the sweep page, not the recover page, and choose SegWit and the network from the file.
 
-### SegWit Backup Key (experimental, test networks only)
+### SegWit Backup Key (experimental)
 
-A SegWit bill with a separate backup key. To make one, choose SegWit and a test network, then tick **Separate Backup Key**. The sweep and recover pages handle it.
+A SegWit bill with a separate backup key. To make one, choose SegWit, then tick **Separate Backup Key**. It is off by default. The sweep and recover pages handle it; the Claude Desktop tool does not know it and finds no coins on such a bill.
 
 - **The bill** says "SegWit (backup key)" and opens with the sweep page, type `segwit_backup`. Its address differs from the usual SegWit address of the same key, so other wallets show 0.
 - **The backup file**, `segwit_backup_key_<start of the address>.json`, holds the backup key and not the bill's key. Save it with **Download Backup Key**; the page does not show the key. Import it on the recover page. Whoever has the file can take the coins.
@@ -132,6 +132,15 @@ A SegWit bill with a separate backup key. To make one, choose SegWit and a test 
   | three: signature, an empty item, script | the backup key: the giver, or somebody with the backup file |
 
   This is a strong hint, not proof: the bill's key also suffices to compute the backup key.
+
+**The format is fixed for ever**, because such bills can hold real bitcoin since 2027-01-02. With it, the coins can also be moved without this site:
+
+- **Link**: `sweep.html#wif=…&network=…&type=segwit_backup`, where `wif` is the bill's key.
+- **Backup key**: `HMAC-SHA256(key, message)`, where the key is the bill's private key as 32 bytes, big-endian, and the message is the ASCII text `bitcoin-gift-paper-wallet/segwit-backup/v1`. The result, read big-endian, is the private key. It is the same on every network. If it is 0, not below the order of the curve, or the bill's key, there is no such bill.
+- **Script**: `<bill public key> CHECKSIG IFDUP NOTIF <backup public key> CHECKSIG ENDIF`, both keys compressed. The address is its P2WSH address. As a descriptor for Bitcoin Core: `wsh(or_d(pk(<bill key>),pk(<backup key>)))`. To take the coins, put in the key you have as WIF and the other one as a public key in hex.
+- **Backup file**: JSON with `warning`, `address`, `network`, `type`, `segwit_backup_private_key_wif`, `bill_public_key_hex`, `script_hex` and `private_descriptor`. The last one can be imported into Bitcoin Core.
+
+Test vectors for all networks: `tests/fixtures/segwit_backup_vectors.json`.
 
 ### Networks
 

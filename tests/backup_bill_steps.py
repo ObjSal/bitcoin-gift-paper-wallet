@@ -1,6 +1,6 @@
 """What a person does with a SegWit bill that has a separate backup key, step by step.
 
-Used by test_segwit_backup_bills.py (regtest node) and by test_segwit_backup_bills_testnet4.py
+Used by test_segwit_backup_bills.py (regtest node, for bills of every network) and by test_segwit_backup_bills_testnet4.py
 (real testnet4, started by hand). Each step uses the real pages. What was paid, to whom and
 with which key is read from the transaction, not from the page.
 """
@@ -27,16 +27,22 @@ sys.path.insert(0, str(ROOT / "server"))
 
 import server as app
 from bitcoin_crypto import (
-    _address_to_scriptpubkey, bech32_encode, private_key_to_public_key, wif_to_private_key)
+    _address_to_scriptpubkey, base58_encode, bech32_encode, private_key_to_public_key, wif_to_private_key)
 from test_segwit_backup_key import key_used
 from test_ui_playwright import extract_result_data
 
 # Where a tip must go. Written here again on purpose: a changed address on the page is a failure.
-TIP_ADDRESS = {"regtest": "bcrt1qrx4ree6dujheqmpd62cnws9zs0eak8v7vtuhv9",
+TIP_ADDRESS = {"mainnet": "bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f",
+               "regtest": "bcrt1qrx4ree6dujheqmpd62cnws9zs0eak8v7vtuhv9",
                "testnet4": "tb1q2ylq48ne37ng9clds23xjcrxp8hmn707j5vpyk"}
-# sat/vB of the three buttons. Those for mainnet must never be used.
-FEES = {"regtest": {"low": 1, "med": 1, "high": 1}, "testnet4": {"low": 3, "med": 5, "high": 8}}
+# sat/vB of the three buttons
+FEES = {"regtest": {"low": 1, "med": 1, "high": 1}, "testnet4": {"low": 3, "med": 5, "high": 8},
+        "mainnet": {"low": 2, "med": 6, "high": 9}}
+# What a page with a test bill gets for mainnet. It must never use them.
 MAINNET_FEES = {"fastestFee": 99, "halfHourFee": 98, "hourFee": 97}
+# In an address, and in a path of mempool.space
+PREFIX = {"mainnet": "bc", "testnet4": "tb", "regtest": "bcrt"}
+EXPLORER_PATH = {"mainnet": "/", "testnet4": "/testnet4/"}
 
 KIND_NAME = "SegWit (backup key)"
 NO_COINS = "No coins found at this address."
@@ -89,7 +95,7 @@ def coins_at(script):
 
 
 def fund(bill, *amounts):
-    """An output script is the same on every network, so this also works for a testnet4 bill."""
+    """An output script is the same on every network, so this also works for a mainnet or testnet4 bill."""
     address = rpc("decodescript", bill.output_script)["address"]
     for sats in amounts:
         with NODE:
@@ -107,28 +113,33 @@ def destination(kind, network):
     else:
         address = new({"P2WPKH": "bech32", "P2TR": "bech32m", "P2PKH": "legacy", "P2SH": "p2sh-segwit"}[kind])
     about = rpc("validateaddress", address)
-    if network == "testnet4" and about["iswitness"]:
+    if network == "mainnet" and not about["iswitness"]:
+        script = bytes.fromhex(about["scriptPubKey"])
+        data = b"\x00" + script[3:23] if kind == "P2PKH" else b"\x05" + script[2:22]
+        address = base58_encode(data + hashlib.sha256(hashlib.sha256(data).digest()).digest()[:4])
+    elif network != "regtest" and about["iswitness"]:
         version = about["witness_version"]
-        address = bech32_encode("tb", version, bytes.fromhex(about["witness_program"]),
+        address = bech32_encode(PREFIX[network], version, bytes.fromhex(about["witness_program"]),
                                 "bech32m" if version else "bech32")
     return address, about["scriptPubKey"]
 
 
 class NodeExplorer:
-    """Answers as mempool.space does for testnet4, with what the regtest node says."""
+    """Answers as mempool.space does for one network, with what the regtest node says."""
 
-    def __init__(self, mines=False):
+    def __init__(self, mines=False, network="testnet4"):
+        self.network, self.path = network, f"{EXPLORER_PATH[network]}api/"
         self.mines = mines   # a block after every transaction
 
     def answer(self, method, path, body=None):
         """(status, text)"""
-        assert path.startswith("/testnet4/api/"), "the explorer was asked for another network"
-        what = path.split("/")[3:]
+        assert path.startswith(self.path), "the explorer was asked for another network"
+        what = path.removeprefix(self.path).split("/")
         if (method, what) == ("GET", ["v1", "fees", "recommended"]):
-            fees = FEES["testnet4"]
+            fees = FEES[self.network]
             return 200, json.dumps({"fastestFee": fees["high"], "halfHourFee": fees["med"], "hourFee": fees["low"]})
         if method == "GET" and what[0] == "address" and what[2:] == ["utxo"]:
-            assert what[1].startswith("tb1"), "the explorer was asked for an address of another network"
+            assert what[1].startswith(f"{PREFIX[self.network]}1"), "the explorer was asked for an address of another network"
             # A coin is gone as soon as a transaction that spends it is known.
             return 200, json.dumps([
                 {"txid": txid, "vout": vout, "value": value, "status": {"confirmed": True}}
@@ -190,13 +201,13 @@ class Person:
         elif host != "https://mempool.space":
             self.problems.append(f"a request to {host}")
             route.abort()
-        elif url.path == "/api/v1/fees/recommended":   # a page starts with mainnet
+        elif url.path == "/api/v1/fees/recommended" and self.network != "mainnet":   # a page starts with mainnet
             route.fulfill(json=MAINNET_FEES)
         elif self.explorer and re.fullmatch(
-                r"GET /testnet4/api/(v1/fees/recommended|address/tb1[0-9a-z]+/utxo)|POST /testnet4/api/tx",
-                f"{request.method} {url.path}"):
+                rf"GET {self.explorer.path}(v1/fees/recommended|address/{PREFIX[self.network]}1[0-9a-z]+/utxo)"
+                rf"|POST {self.explorer.path}tx", f"{request.method} {url.path}"):
             if "/address/" in url.path:
-                self.looked_up.append(url.path.split("/")[4])
+                self.looked_up.append(url.path.split("/")[-2])
             self.pass_on(route, request.method, url.path, request.post_data)
         else:
             self.problems.append(f"a request to mempool.space for another network: {request.method}")
@@ -215,7 +226,7 @@ class Person:
 
     def transaction(self, txid):
         """As the block has it, in the form of Bitcoin Core"""
-        if self.network == "testnet4":
+        if self.network != "regtest":
             mine()
         tx = rpc("getrawtransaction", txid, "1")
         assert tx.get("confirmations", 0) >= 1, "the transaction is not in a block"
@@ -556,9 +567,10 @@ def send(person, bill, kind="P2WPKH", fee=2, tip=None, to=None):
         assert who == right, f"the transaction names the {who} key, the {right} key was used"
     heading = page.inner_text("#resultHeading").strip()
     link = page.locator("#resultBox a")
-    if person.network == "testnet4":
+    if person.network != "regtest":
         assert heading == "Transaction Broadcast", "another heading"
-        assert link.get_attribute("href") == f"https://mempool.space/testnet4/tx/{tx['txid']}", "another link"
+        assert link.get_attribute("href") == f"https://mempool.space{EXPLORER_PATH[person.network]}tx/{tx['txid']}", \
+            "another link"
     else:
         assert heading == "Transaction Confirmed" and link.count() == 0, "another heading, or a link"
     return tx

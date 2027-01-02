@@ -529,16 +529,16 @@
                 </label>
             </div>
 
-            <div class="backup-option" id="segwitBackupOption">
+            <div class="backup-option visible" id="segwitBackupOption">
                 <label>
                     <input type="checkbox" id="segwitBackupCheckbox" autocomplete="off">
                     <div>
-                        <strong>Separate Backup Key</strong> (Experimental, test networks only)
+                        <strong>Separate Backup Key</strong> (Experimental)
                         <div class="info">
-                            You also get a file with a second key. With it you can take the coins back, for
-                            example if the bill is lost. The transaction then shows which key was used: a strong
-                            hint of who spent them, not proof. Other wallets show 0, so the recipient needs
-                            this site.
+                            You also get a file with a second key, to take the coins back, for example if the
+                            bill is lost. <span style="color: var(--text-primary);">The recipient needs this site
+                            to collect the coins: other wallet apps show a balance of 0.</span> The transaction
+                            then shows which key was used: a strong hint of who spent them, not proof.
                         </div>
                     </div>
                 </label>
@@ -617,7 +617,7 @@
                     copied to a cloud service.
                 </p>
                 <p class="bill-key-note" id="segwitBackupNote" style="display: none;">
-                    <strong>Download the backup key now: this page does not show it.</strong> Whoever has the
+                    <strong id="segwitBackupNoteLead">Download the backup key now: this page does not show it.</strong> Whoever has the
                     file can take the coins until the recipient moves them, so move it out of the Downloads
                     folder to somewhere safe. To take the coins back, import it on the
                     <a href="recover.html" target="_blank" rel="noopener" style="color: var(--btc-orange);">Backup Recovery page</a>.
@@ -631,9 +631,11 @@
 
             <div class="security-notice">
                 <strong>Security Notice:</strong> This wallet was generated using cryptographically
-                secure random entropy. The private key shown above gives full control over any Bitcoin
+                secure random entropy. <span id="oneKeyNotice">The private key shown above gives full control over any Bitcoin
                 sent to the address. <strong>Never share the private key</strong> — anyone with access
-                to it can spend the funds. Print the bill and store the private key securely.
+                to it can spend the funds.</span><span id="twoKeyNotice" hidden>The private key on the bill and the
+                backup key file each give full control over any Bitcoin sent to this address. Anyone who has one
+                of them can spend the funds.</span> Print the bill and store the private key securely.
                 For maximum security, generate wallets on an offline/air-gapped computer.
             </div>
         </div>
@@ -708,22 +710,24 @@
             }
         })();
 
-        // A SegWit bill with a separate backup key must not hold real bitcoin yet
-        // (plans/PLAN-segwit-backup-key.md, step 5), so mainnet is not in this list.
-        const SEGWIT_BACKUP_NETWORKS = ['testnet4', 'regtest'];
+        // Where a SegWit bill with a separate backup key can be made. Such bills can hold real
+        // bitcoin, so their format is fixed for ever (plans/PLAN-segwit-backup-key.md).
+        const SEGWIT_BACKUP_NETWORKS = ['mainnet', 'testnet4', 'regtest'];
 
         // Show the choice where it exists. It is cleared by every change of type or network.
-        let segwitBackupChoice = '';
+        // Nothing is cleared when the script starts: a tick made before that is the person's own.
+        let segwitBackupChoice = null;
         function updateSegwitBackupOption() {
             const network = document.getElementById('networkSelect').value;
             const choice = `${currentType} ${network}`;
-            if (choice !== segwitBackupChoice) document.getElementById('segwitBackupCheckbox').checked = false;
+            if (segwitBackupChoice !== null && choice !== segwitBackupChoice) document.getElementById('segwitBackupCheckbox').checked = false;
             segwitBackupChoice = choice;
             document.getElementById('segwitBackupOption').classList.toggle(
                 'visible', currentType === 'segwit' && SEGWIT_BACKUP_NETWORKS.includes(network));
         }
         document.getElementById('networkSelect').addEventListener('change', updateSegwitBackupOption);
         window.addEventListener('pageshow', updateSegwitBackupOption); // a browser can restore the network
+        updateSegwitBackupOption();
 
         function selectType(type) {
             currentType = type;
@@ -742,7 +746,8 @@
             return currentWallet?.wallet.type === BitcoinCrypto.SEGWIT_BACKUP_TYPE && !currentWallet.keyCopies;
         }
 
-        // The browser asks before the page is closed or reloaded, only while that is so.
+        // While that is so, the browser asks before the page is closed or reloaded. A phone may not
+        // ask, so the links at the top then open in a new tab, and the bill stays.
         function warnBeforeLeaving(event) {
             event.preventDefault();
             event.returnValue = '';
@@ -750,6 +755,13 @@
         function updateLeaveWarning() {
             if (backupKeyNotDownloaded()) window.addEventListener('beforeunload', warnBeforeLeaving);
             else window.removeEventListener('beforeunload', warnBeforeLeaving);
+            for (const link of document.querySelectorAll('.nav-links a')) {
+                if (backupKeyNotDownloaded()) Object.assign(link, { target: '_blank', rel: 'noopener' });
+                else ['target', 'rel'].forEach(name => link.removeAttribute(name));
+            }
+            document.getElementById('segwitBackupNoteLead').textContent = currentWallet?.keyCopies
+                ? 'This page does not show the backup key: keep the file.'
+                : 'Download the backup key now: this page does not show it.';
         }
 
         let keyQuestionOpener = null;
@@ -828,8 +840,8 @@
 
             try {
                 if (segwitBackup && (addressType !== 'segwit' || !SEGWIT_BACKUP_NETWORKS.includes(network))) {
-                    throw new Error('A bill with a separate backup key can only be made for a test network. ' +
-                        'Reload the page and try again.');
+                    throw new Error('A separate backup key is only available for SegWit bills on the networks ' +
+                        'in the list. Reload the page and try again.');
                 }
 
                 // No key is made before the bill can be drawn.
@@ -984,6 +996,10 @@
             // With a separate backup key, a copy of the bill's key would blur who spent the coins
             document.getElementById('downloadSegwitBackupBtn').style.display = isSegwitBackup ? 'inline-flex' : 'none';
             document.getElementById('segwitBackupNote').style.display = isSegwitBackup ? 'block' : 'none';
+
+            // Such a bill has two keys that can spend, and the page shows only one of them
+            document.getElementById('oneKeyNotice').hidden = isSegwitBackup;
+            document.getElementById('twoKeyNotice').hidden = !isSegwitBackup;
 
             // Show results
             document.getElementById('results').classList.add('visible');
