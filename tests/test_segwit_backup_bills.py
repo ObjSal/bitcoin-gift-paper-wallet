@@ -22,6 +22,7 @@ import io
 import json
 import pathlib
 import queue
+import subprocess
 import sys
 import tempfile
 import threading
@@ -44,12 +45,25 @@ from test_pages_static import static_host
 from test_qr_codes import Server
 
 # Guards against tests silently not running. Update when adding or removing one.
-EXPECTED_TESTS = 32
+EXPECTED_TESTS = 36
 WORKERS = 4   # browsers at the same time
 
 COIN = 1_234_567  # sats
 TOO_LITTLE = "Insufficient funds for this fee rate"
-TOO_SMALL_REST = "Too few coins to send after the fee"
+TIP_LEFT_OUT = "No tip: the smallest is 294 sats"
+ERROR_COLOUR = "rgb(232, 160, 160)"   # the text of the error boxes
+
+
+def too_small_rest(left, limit):
+    return f"Only {left} sats left after the fee. The smallest amount that can be sent is {limit}."
+
+
+def assert_problem(page, text, button):
+    """The box says it in the colour of an error, and the button that sends is off."""
+    shown = page.inner_text("#receiveAmount").strip()
+    assert shown == text, f"another text: {shown}"
+    assert page.locator("#receiveAmount").evaluate("e => getComputedStyle(e).color") == ERROR_COLOUR, "another colour"
+    assert page.is_disabled(button), "the button can be pressed"
 
 
 # ============================================================
@@ -216,8 +230,7 @@ def test_coins_below_the_fee(meet):
     for way in ("link", "second address", "kind chosen", "file"):
         open_coins(person, bill, way)
         button = fill_in(person, destination("P2WPKH", "regtest")[0], 5, None)
-        assert page.inner_text("#receiveAmount").strip() == TOO_LITTLE, f"{way}: no message"
-        assert page.is_disabled(button), f"{way}: the button can be pressed"
+        assert_problem(page, TOO_LITTLE, button)
     assert not person.broadcasts
     # More coins, and the page takes all of them.
     fund(bill, COIN)
@@ -234,8 +247,7 @@ def test_tip_above_the_coins(meet):
     address = destination("P2TR", "regtest")[0]
     for tip in (COIN, COIN - 50, 10 * COIN):
         button = fill_in(person, address, 2, ("sats", tip))
-        assert page.inner_text("#receiveAmount").strip() == TOO_LITTLE, "no message"
-        assert page.is_disabled(button), "the button can be pressed"
+        assert_problem(page, TOO_LITTLE, button)
     assert not person.broadcasts
     send(person, bill, tip=("sats", 1_000))
 
@@ -299,8 +311,8 @@ def smallest_rest(meet, way, kinds, network="regtest"):
         fund(bill, 2 * size + limit - 1)
         open_bill()
         button = fill_in(person, destination(kind, network)[0], 2, tip)
-        assert page.inner_text("#receiveAmount").strip() == TOO_SMALL_REST, f"{kind}: no message below the limit"
-        assert page.is_disabled(button), f"{kind}: the button can be pressed"
+        problem = too_small_rest(limit - 1, limit)
+        assert_problem(page, problem, button)
         # Past the button: refused before anything is signed
         page.evaluate("""button => {
             window.__signed = 0;
@@ -311,7 +323,7 @@ def smallest_rest(meet, way, kinds, network="regtest"):
             document.querySelector(button).disabled = false;
         }""", button)
         page.click(button)
-        person.expect_message(TOO_SMALL_REST + ".")
+        assert person.expect_message() == problem, f"{kind}: the message is not the text in the box"
         assert page.evaluate("() => window.__signed") == 0, f"{kind}: signed before it was refused"
         assert_node_refuses(person, button)
         # At the limit, with another fee: the rest arrives
@@ -350,16 +362,18 @@ def smallest_tip(meet, kind, network="regtest"):
                              (COIN, ("sats", 293), 0), (COIN, ("sats", 294), 294)):
         fund(bill, total)
         open_bill()
-        summary = page.inner_text("#tipSummary")
         if tip is None:
-            assert (summary == "No tip") == (paid == 0), f"{total} sats: the page names another tip"
             assert page.input_value("#tipSats") == (str(paid) if paid else ""), "another tip in the field"
         else:
             page.click("#tipToggle")
             page.fill("#tipSats", str(tip[1]))
-            assert page.is_visible("#tipSummary") == (paid == 0), "a tip that is left out is not explained"
-            if not paid:
-                assert page.inner_text("#tipSummary") == "No tip: too small to send"
+            page.click("#tipToggle")
+        for is_open in (False, True):   # left out: explained in both states
+            if is_open:
+                page.click("#tipToggle")
+            summary = page.inner_text("#tipSummary") if page.is_visible("#tipSummary") else None
+            assert (summary == TIP_LEFT_OUT) == (paid == 0), f"{total} sats: the heading says {summary}"
+            assert page.is_visible("#tipLeftOut") == (is_open and not paid), "the text under the field"
         if not paid and tip:
             button = fill_in(person, destination("P2WPKH", network)[0], 2, tip)
             assert_node_refuses(person, button)
@@ -377,15 +391,115 @@ def test_smallest_tip_from_other_bills(meet):
         smallest_tip(meet, kind)
 
 
-def test_tip_that_leaves_too_little(meet):
+def test_no_tip_is_not_called_too_small(meet):
+    """Each button, on a bill for which every tip is too small"""
     person = meet("regtest")
+    page = person.page
+    bill = new_bill(person)
+    fund(bill, 20_000)
+    open_coins(person, bill, "link")
+    for is_open in (True, False):
+        for percent in ("0.99", "0.5", "0.1", "0"):
+            fill_in(person, destination("P2WPKH", "regtest")[0], 1, percent)
+            if not is_open:
+                page.click("#tipToggle")
+            left_out = percent != "0"
+            assert page.text_content("#tipSummary") == (TIP_LEFT_OUT if left_out else "No tip"), f"{percent}%"
+            assert page.is_visible("#tipSummary") == (left_out or not is_open)
+            assert page.is_visible("#tipLeftOut") == (left_out and is_open)
+    send(person, bill, fee=1)
+
+
+def test_tip_address_that_cannot_be_read(meet):
+    """It cannot happen with the page as it is. If it ever does, the coins still move, without a tip."""
+    person = meet("regtest")
+    page = person.page
+    bill = new_bill(person)
+    for tip in ("0", "0.99", ("sats", 5_000)):
+        fund(bill, COIN)
+        open_coins(person, bill, "link")
+        address, to = destination("P2WPKH", "regtest")
+        page.evaluate("() => { document.getElementById('tipAddress').value = 'not an address'; }")
+        page.click(fill_in(person, address, 2, tip))
+        page.wait_for_selector("#cardResult:not(.hidden)")
+        assert extract_result_data(page)["tip_sat"] == 0
+        assert list(coins_at(to).values()) == [COIN - 2 * SIZE["segwit_backup"](31)], f"{tip}: another amount"
+        assert page.text_content("#tipSummary") == "No tip"
+
+
+def test_script_refuses_a_rate_that_is_a_typing_error(meet):
+    for rate, refused in ((51, True), (100, True), (50, False)):
+        with tempfile.TemporaryDirectory() as folder:
+            # Without a key, so that nothing can be sent in any case
+            (pathlib.Path(folder) / "key").write_text("")
+            run = subprocess.run(
+                [sys.executable, by_hand.__file__, "--save-to", folder, "--key-file", f"{folder}/key",
+                 "--rate", str(rate), "--sats", "100000"], capture_output=True, text=True, timeout=60)
+        assert run.returncode != 0 and ("typing error" in run.stderr) == refused, f"rate {rate}"
+        assert refused or "TESTNET4_WIF is missing" in run.stderr
+
+
+def test_tip_that_leaves_too_little(meet):
+    """"Lower the tip." only where that helps"""
+    person = meet("regtest")
+    page = person.page
     bill = new_bill(person)
     fund(bill, 800)
     open_coins(person, bill, "link")
-    button = fill_in(person, destination("P2WPKH", "regtest")[0], 1, ("sats", 400))
-    assert person.page.inner_text("#receiveAmount").strip() == TOO_SMALL_REST + " and the tip"
-    assert person.page.is_disabled(button) and not person.broadcasts
+    address = destination("P2WPKH", "regtest")[0]
+    # 120 vB without a tip, 31 more with one
+    button = fill_in(person, address, 1, ("sats", 400))
+    assert_problem(page, "Only 249 sats left after the fee and the tip. Lower the tip.", button)
+    button = fill_in(person, address, 3, ("sats", 294))   # without it 440 are left
+    assert_problem(page, "Only 53 sats left after the fee and the tip. Lower the tip.", button)
     send(person, bill, fee=1, tip="0")
+    # To P2WSH: 132 vB without a tip, 31 more with one. Of 458 sats, 326 are left without the tip: too few.
+    fund(bill, 458)
+    open_coins(person, bill, "link")
+    button = fill_in(person, destination("P2WSH", "regtest")[0], 1, ("sats", 294))
+    assert_problem(page, "Only 1 sats left after the fee and the tip. The smallest amount that can be sent is 330.",
+                   button)
+    send(person, bill, fee=1, tip="0")
+    fund(bill, 462)   # now 330 are left without it
+    open_coins(person, bill, "link")
+    button = fill_in(person, destination("P2WSH", "regtest")[0], 1, ("sats", 294))
+    assert_problem(page, "Only 5 sats left after the fee and the tip. Lower the tip.", button)
+    send(person, bill, "P2WSH", fee=1, tip="0")
+
+
+def sticking_out(page):
+    """What is wider than the window or than the inside of its card"""
+    return page.evaluate("""() => {
+        const wrong = [];
+        if (document.documentElement.scrollWidth > innerWidth) wrong.push('the page itself');
+        for (const card of document.querySelectorAll('.card')) {
+            const box = card.getBoundingClientRect(), style = getComputedStyle(card);
+            for (const el of card.querySelectorAll('*')) {
+                const r = el.getBoundingClientRect();
+                if (r.width && (r.right > box.right - parseFloat(style.paddingRight) + 1
+                        || r.left < box.left + parseFloat(style.paddingLeft) - 1)) {
+                    wrong.push(`${el.tagName} ${el.id}: ${Math.round(r.right - box.right)} px past the card`);
+                }
+            }
+        }
+        return wrong;
+    }""")
+
+
+def test_nothing_sticks_out_on_a_phone(meet):
+    person = meet("testnet4")
+    page = person.page
+    bill = new_bill(person)
+    fund(bill, 700)
+    wrong = []
+    for way in ("link", "second address", "file"):
+        open_coins(person, bill, way)
+        for width in (360, 390, 820):
+            page.set_viewport_size({"width": width, "height": 800})
+            for fee, tip in ((1, ("sats", 200)), (3, None)) if way != "file" else ((1, None), (3, None)):
+                fill_in(person, destination("P2WSH", "testnet4")[0], fee, tip)
+                wrong += [f"{way}, {width} px: {what}" for what in sticking_out(page)]
+    assert not wrong, "\n".join(sorted(set(wrong)))
 
 
 # ============================================================

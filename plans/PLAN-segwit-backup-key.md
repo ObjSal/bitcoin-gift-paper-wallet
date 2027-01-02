@@ -76,7 +76,8 @@ the look by the two design agents.
 1. Keys, script, test vectors. Nothing on the site uses them yet.
 2. Sweep and recover, for all networks. They must be live before any such bill exists.
 3. Generator and bill, test networks only.
-4. **The owner tries it** with test coins: one bill swept, one taken back, one with the QR code covered and the key typed.
+4. **Trying it with test coins**: one bill swept, one taken back, one with the QR code covered and the key typed.
+   On 2027-01-02 the owner asked Claude to do this instead, with every combination, and to make tests of it.
 5. Real bitcoin: a small change, and only after the owner says so. From then on the format is fixed.
 
 ## Checks
@@ -92,8 +93,12 @@ the look by the two design agents.
 - Old links of all three types, links without a type, and the three present kinds of bill give byte for byte the same results as before.
 - No request carries a key. Every new test fails without the change.
 
-**Done when** the owner has tried step 4, `python3 tests/run_all.py` and "All checks passed" are green, and the live pages have been looked at.
+**Done when** step 4 is done, `python3 tests/run_all.py` and "All checks passed" are green, and the live pages have been looked at.
 
 ## Decided
 
 2027-01-01, the owner: the design is approved, and step 1 may begin. Real bitcoin (step 5) needs a separate yes.
+
+2027-01-02: step 4 is done. With real testnet4 coins, the bill's key took the coins by QR code, typed (two ways), and the backup key with the
+file; each transaction names the key that was used. The suite `segwit-bills` tries the combinations on regtest, also from a blurred picture and
+a PDF print. Not tried: real paper, a real phone camera, browsers other than Chromium.

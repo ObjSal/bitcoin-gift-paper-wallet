@@ -256,6 +256,8 @@
             color: #e8a0a0;
         }
 
+        .info-value.problem { color: #e8a0a0; }
+
         .info-label {
             font-size: 0.75rem;
             font-weight: 600;
@@ -522,7 +524,7 @@
                 <div style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;" id="tipToggle">
                     <h3 style="margin:0;font-size:1rem;color:var(--text-secondary);">Tip</h3>
                     <span id="tipChevron" style="font-size:0.7rem;color:var(--text-secondary);transition:transform 0.2s;transform:rotate(-90deg);">&#9660;</span>
-                    <span id="tipSummary" style="color:var(--text-secondary);font-size:0.85rem;">No tip</span>
+                    <span id="tipSummary" aria-live="polite" style="color:var(--text-secondary);font-size:0.85rem;">No tip</span>
                 </div>
                 <div id="tipBody" style="display:none;">
                     <div class="fee-presets" id="tipPresets" style="margin-bottom:0.3rem;">
@@ -533,17 +535,18 @@
                     </div>
                     <div style="display:flex;align-items:center;gap:0.5rem;margin-top:0.4rem;">
                         <input type="text" id="tipAddress" value="bc1qkmg7qek6vuuw6hqp9sm06krzcr7pwd5jhcr43f" readonly
-                               style="flex:1;padding:0.5rem 0.75rem;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:8px;color:var(--text-secondary);font-family:'Courier New',monospace;font-size:0.75rem;cursor:default;">
+                               style="flex:1;min-width:0;padding:0.5rem 0.75rem;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:8px;color:var(--text-secondary);font-family:'Courier New',monospace;font-size:0.75rem;cursor:default;">
                         <input type="number" id="tipSats" placeholder="sats" min="0"
                                style="width:110px;flex:0 0 110px;padding:0.5rem 0.75rem;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.15);border-radius:8px;color:var(--text-primary);font-family:'Courier New',monospace;font-size:0.9rem;">
                     </div>
+                    <p id="tipLeftOut" class="hidden" style="color:#e8a0a0;font-size:0.85rem;margin-top:0.3rem;">A tip this small cannot be sent. You keep it.</p>
                     <p style="color:var(--text-secondary);font-size:0.75rem;margin-top:0.2rem;">Support this open-source project</p>
                 </div>
             </div>
 
             <div class="info-box balance" style="margin-top: 1rem;">
                 <div class="info-label">You will receive</div>
-                <div class="info-value" id="receiveAmount">--</div>
+                <div class="info-value" id="receiveAmount" aria-live="polite">--</div>
             </div>
 
             <div class="action-bar">
@@ -735,29 +738,47 @@
             tipChevron.style.transform = isOpen ? 'rotate(-90deg)' : '';
         });
 
+        // Screen readers announce every change of these texts, so an equal one is not written again.
+        function setText(id, text) {
+            const el = document.getElementById(id);
+            if (el.textContent !== text) el.textContent = text;
+        }
+
         // Nodes refuse a transaction with a smaller output, so such a tip is left out.
-        function isTipTooSmall(sats) {
-            return sats < BitcoinCrypto.dustLimit(document.getElementById('tipAddress').value.trim());
+        // To an address that cannot be read, none can be paid. That must not stop the sweep.
+        function smallestTip() {
+            try {
+                return BitcoinCrypto.dustLimit(document.getElementById('tipAddress').value.trim());
+            } catch { return Infinity; }
+        }
+
+        function payableTip(sats) {
+            return sats > 0 && sats >= smallestTip() ? sats : 0;
         }
 
         // The tip that is paid, which can be less than what was entered
         function getTipSats() {
-            const sats = parseInt(document.getElementById('tipSats').value) || 0;
-            return isTipTooSmall(sats) ? 0 : sats;
+            return payableTip(parseInt(document.getElementById('tipSats').value));
         }
 
         function updateTipSummary() {
             const tipSats = getTipSats();
-            const entered = parseInt(document.getElementById('tipSats').value) || 0;
+            // A tip was chosen, and it is too small. The field is empty then if a button chose it.
+            const preset = document.querySelector('.tip-preset.active');
+            const isLeftOut = tipSats === 0 && state.totalSat > 0 &&
+                (preset ? parseFloat(preset.dataset.pct) : parseInt(document.getElementById('tipSats').value)) > 0 &&
+                smallestTip() < Infinity;
             if (tipSats > 0) {
                 const pct = state.totalSat > 0 ? (tipSats / state.totalSat * 100).toFixed(2) : '0.00';
-                tipSummaryEl.textContent = `${tipSats.toLocaleString()} sats | ${pct}%`;
+                setText('tipSummary', `${tipSats.toLocaleString()} sats | ${pct}%`);
             } else {
-                tipSummaryEl.textContent = entered > 0 ? 'No tip: too small to send' : 'No tip';
+                setText('tipSummary', isLeftOut
+                    ? `No tip: the smallest is ${smallestTip().toLocaleString()} sats` : 'No tip');
             }
             // The open section shows the tip itself, but not that it is left out.
             const isOpen = tipBody.style.display !== 'none';
-            tipSummaryEl.style.display = isOpen && !(entered > 0 && tipSats === 0) ? 'none' : '';
+            tipSummaryEl.style.display = isOpen && !isLeftOut ? 'none' : '';
+            document.getElementById('tipLeftOut').classList.toggle('hidden', !isLeftOut);
         }
 
         function recalcTipIfPreset() {
@@ -765,7 +786,7 @@
             if (!activeBtn) return;
             const pct = parseFloat(activeBtn.dataset.pct);
             const tipSats = Math.floor(state.totalSat * pct / 100);
-            document.getElementById('tipSats').value = isTipTooSmall(tipSats) ? '' : tipSats;
+            document.getElementById('tipSats').value = payableTip(tipSats) || '';
             updateTipSummary();
         }
 
@@ -1157,11 +1178,11 @@
             return rate > 0 ? rate : 10;
         }
 
-        function estimateVsize() {
+        function estimateVsize(withTip = getTipSats() > 0) {
             const n = state.nInputs;
             const destAddr = document.getElementById('destAddress').value.trim();
             const addresses = [destAddr];
-            if (getTipSats() > 0) addresses.push(document.getElementById('tipAddress').value.trim());
+            if (withTip) addresses.push(document.getElementById('tipAddress').value.trim());
 
             // An address that is not entered yet counts as the longest kind.
             const known = addresses.map(a => {
@@ -1182,7 +1203,18 @@
             if (amountSat <= 0) return 'Insufficient funds for this fee rate';
             let limit = 0;
             try { limit = BitcoinCrypto.dustLimit(destAddr); } catch { /* not entered yet */ }
-            return amountSat < limit ? 'Too few coins to send after the fee' + (tipSat > 0 ? ' and the tip' : '') : null;
+            if (amountSat >= limit) return null;
+            const left = `Only ${amountSat.toLocaleString()} sats left after the fee${tipSat > 0 ? ' and the tip' : ''}. `;
+            const withoutTip = state.totalSat - estimateVsize(false) * getFeeRate();
+            return left + (tipSat > 0 && withoutTip >= limit ? 'Lower the tip.'
+                : `The smallest amount that can be sent is ${limit.toLocaleString()}.`);
+        }
+
+        // Without a problem, the amount
+        function showReceiveAmount(receiveSat, problem) {
+            document.getElementById('receiveAmount').classList.toggle('problem', problem !== null);
+            setText('receiveAmount',
+                problem ?? `${receiveSat.toLocaleString()} sats (${(receiveSat / 1e8).toFixed(8)} BTC)`);
         }
 
         function updateFeeEstimate() {
@@ -1198,15 +1230,8 @@
             feeCalc.style.display = feeSat > 0 ? '' : 'none';
 
             const problem = amountProblem(receiveSat, document.getElementById('destAddress').value.trim(), tipSat);
-            if (!problem) {
-                const btc = (receiveSat / 1e8).toFixed(8);
-                document.getElementById('receiveAmount').textContent =
-                    `${receiveSat.toLocaleString()} sats (${btc} BTC)`;
-                document.getElementById('btnSweep').disabled = false;
-            } else {
-                document.getElementById('receiveAmount').textContent = problem;
-                document.getElementById('btnSweep').disabled = true;
-            }
+            showReceiveAmount(receiveSat, problem);
+            document.getElementById('btnSweep').disabled = problem !== null;
 
             updateFeeRateSummary();
         }
@@ -1255,7 +1280,7 @@
 
                 const problem = amountProblem(amountSat, destAddr, tipSat);
                 if (problem) {
-                    alert(problem + '.');
+                    alert(problem);
                     return;
                 }
 

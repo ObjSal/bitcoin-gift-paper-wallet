@@ -266,6 +266,8 @@
             color: #e8a0a0;
         }
 
+        .info-value.problem { color: #e8a0a0; }
+
         .info-box.warning {
             background: rgba(243, 156, 18, 0.08);
             border: 1px solid rgba(243, 156, 18, 0.25);
@@ -529,7 +531,7 @@
                 <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem;">
                     <div>
                         <div class="info-label">You will receive</div>
-                        <div class="info-value" id="receiveAmount">--</div>
+                        <div class="info-value" id="receiveAmount" aria-live="polite">--</div>
                     </div>
                     <div>
                         <div class="info-label">Fee</div>
@@ -990,7 +992,22 @@
             if (amountSat <= 0) return 'Insufficient funds for this fee rate';
             let limit = 0;
             try { limit = BitcoinCrypto.dustLimit(destAddr); } catch { /* not entered yet */ }
-            return amountSat < limit ? 'Too few coins to send after the fee' : null;
+            if (amountSat >= limit) return null;
+            return `Only ${amountSat.toLocaleString()} sats left after the fee. ` +
+                `The smallest amount that can be sent is ${limit.toLocaleString()}.`;
+        }
+
+        // Screen readers announce every change of these texts, so an equal one is not written again.
+        function setText(id, text) {
+            const el = document.getElementById(id);
+            if (el.textContent !== text) el.textContent = text;
+        }
+
+        // Without a problem, the amount
+        function showReceiveAmount(receiveSat, problem) {
+            document.getElementById('receiveAmount').classList.toggle('problem', problem !== null);
+            setText('receiveAmount',
+                problem ?? `${receiveSat.toLocaleString()} sats (${(receiveSat / 1e8).toFixed(8)} BTC)`);
         }
 
         function updateFeeEstimate() {
@@ -1003,19 +1020,9 @@
                 `= ${feeSat.toLocaleString()} sats (${vsize} vB)`;
 
             const problem = amountProblem(receiveSat, document.getElementById('destAddress').value.trim());
-            if (!problem) {
-                const btc = (receiveSat / 1e8).toFixed(8);
-                document.getElementById('receiveAmount').textContent =
-                    `${receiveSat.toLocaleString()} sats (${btc} BTC)`;
-                document.getElementById('feeAmount').textContent =
-                    `${feeSat.toLocaleString()} sats`;
-                document.getElementById('btnRecover').disabled = false;
-            } else {
-                document.getElementById('receiveAmount').textContent = problem;
-                document.getElementById('feeAmount').textContent =
-                    `${feeSat.toLocaleString()} sats`;
-                document.getElementById('btnRecover').disabled = true;
-            }
+            showReceiveAmount(receiveSat, problem);
+            document.getElementById('feeAmount').textContent = `${feeSat.toLocaleString()} sats`;
+            document.getElementById('btnRecover').disabled = problem !== null;
         }
 
         async function recover() {
@@ -1060,7 +1067,7 @@
 
                 const problem = amountProblem(amountSat, destAddr);
                 if (problem) {
-                    alert(problem + '.');
+                    alert(problem);
                     return;
                 }
 

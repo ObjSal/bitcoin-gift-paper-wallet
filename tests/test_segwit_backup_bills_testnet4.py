@@ -46,6 +46,7 @@ from test_segwit_backup_key import js
 PLAN = [("link", 1, ("sats", 500)), ("second address", 2, "0"), ("kind chosen", 1, "0"), ("file", 1, None)]
 WAIT = 180   # seconds for mempool.space to show a transaction
 BILL_KEY = "bill_key.json"
+MAX_RATE = 50   # sat/vB
 DUST = 330   # sats; nodes refuse smaller outputs
 
 
@@ -329,6 +330,8 @@ def main():
                         help="if the browser cannot reach mempool.space but Python can")
     args = parser.parse_args()
 
+    if args.rate > MAX_RATE:
+        parser.error(f"a rate above {MAX_RATE} sat/vB looks like a typing error")
     if args.rate < 1 or args.sats < 1_000 + 400 * args.rate:
         parser.error("too few sats for this rate")
     settings = read_settings(args.key_file)
