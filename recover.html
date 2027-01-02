@@ -202,7 +202,7 @@
             padding: 0.8rem 1.8rem;
             font-size: 1rem;
             font-weight: 600;
-            color: white;
+            color: var(--btc-dark);
             border: none;
             border-radius: 10px;
             cursor: pointer;
@@ -307,8 +307,8 @@
             display: inline-block;
             width: 18px;
             height: 18px;
-            border: 3px solid rgba(255,255,255,0.3);
-            border-top: 3px solid white;
+            border: 3px solid rgba(26,26,46,0.3);
+            border-top: 3px solid var(--btc-dark);
             border-radius: 50%;
             animation: spin 0.8s linear infinite;
         }
@@ -386,7 +386,7 @@
         <div class="nav-links">
             <a href="./">Generator</a>
             <a href="sweep.html">Sweep Funds</a>
-            <a href="faucet.html">Regtest Faucet</a>
+            <a href="faucet.html" hidden>Regtest Faucet</a>
             <a href="donate.html">Donate</a>
         </div>
 
@@ -591,10 +591,8 @@
             if (!serverMode) {
                 const regtestOpt = document.querySelector('#networkSelect option[value="regtest"]');
                 if (regtestOpt) regtestOpt.remove();
-                document.querySelectorAll('.nav-links a').forEach(a => {
-                    if (a.href.includes('faucet')) a.style.display = 'none';
-                });
             } else {
+                document.querySelector('.nav-links a[href="faucet.html"]').hidden = false;
                 document.getElementById('securityNotice').innerHTML =
                     '<strong>Security Notice:</strong> All signing happens in your browser. ' +
                     'In regtest mode, signed transactions are broadcast via the local server.';

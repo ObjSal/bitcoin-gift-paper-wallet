@@ -185,7 +185,7 @@
             <a href="./">Generator</a>
             <a href="sweep.html">Sweep Funds</a>
             <a href="recover.html">Backup Recovery</a>
-            <a href="faucet.html">Regtest Faucet</a>
+            <a href="faucet.html" hidden>Regtest Faucet</a>
         </div>
 
         <div class="card">
@@ -249,17 +249,15 @@
             document.getElementById('qrCode').appendChild(link);
         })();
 
-        // Hide faucet link if no server
+        // The faucet link is for the local server only
         (async function() {
             try {
                 const resp = await fetch('/api/health', { signal: AbortSignal.timeout(2000) });
                 const data = await resp.json();
-                if (data.status !== 'ok') throw new Error();
-            } catch {
-                document.querySelectorAll('.nav-links a').forEach(a => {
-                    if (a.href.includes('faucet')) a.style.display = 'none';
-                });
-            }
+                if (data.status === 'ok') {
+                    document.querySelector('.nav-links a[href="faucet.html"]').hidden = false;
+                }
+            } catch { /* no local server */ }
         })();
 
         function copyAddress() {
