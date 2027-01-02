@@ -642,7 +642,8 @@ def test_key_without_the_second_address(meet):
         offered = page.is_visible("#otherAddressOffer")
         assert offered == (kind == "segwit"), f"{kind}: offer of a second address"
         if offered:
-            assert f'Is your bill marked "{KIND_NAME}"?' in page.inner_text("#otherAddressOffer")
+            words = " ".join(page.inner_text("#otherAddressOffer").split())
+            assert "two keys" in words and f'or the words "{KIND_NAME}"?' in words
     assert len(person.looked_up) == 3 and bill.address not in person.looked_up, \
         "the page asked for the second address by itself"
     assert not person.broadcasts and list(coins_at(bill.output_script).values()) == [COIN]

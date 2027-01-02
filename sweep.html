@@ -291,6 +291,9 @@
 
         .hidden { display: none; }
 
+        /* The two keys printed on a bill with a backup key */
+        .two-keys { width: 2.5rem; height: 1.56rem; vertical-align: middle; flex-shrink: 0; margin-block: -0.3rem; }
+
         .spinner {
             display: inline-block;
             width: 18px;
@@ -370,6 +373,15 @@
     </style>
 </head>
 <body>
+    <!-- The keys of js/bill_generator.js (SEGWIT_BACKUP_MARK), with the same shape and places -->
+    <svg width="0" height="0" style="position: absolute;" aria-hidden="true" focusable="false">
+        <symbol id="twoKeys" viewBox="-60 -38 125 78">
+            <g stroke="#002654" stroke-width="8.7" stroke-linejoin="round" style="paint-order: stroke;">
+                <path transform="translate(7 -11) rotate(-18.33)" fill="#fde5a7" d="M-10.92-6H50V16H41V6H33V13H24V6H-10.92A20 20 0 1 1-10.92-6ZM-22 0A8 8 0 1 0-38 0A8 8 0 1 0-22 0Z"/>
+                <path transform="translate(-5 12) rotate(6.88)" fill="#fff" d="M-10.92-6H50V16H41V6H33V13H24V6H-10.92A20 20 0 1 1-10.92-6ZM-22 0A8 8 0 1 0-38 0A8 8 0 1 0-22 0Z"/>
+            </g>
+        </symbol>
+    </svg>
     <div class="container">
         <header>
             <h1><span class="btc-icon">&#x20BF;</span> Sweep Funds</h1>
@@ -423,13 +435,15 @@
                     <label>
                         <input type="radio" name="addrType" value="segwit_backup">
                         SegWit (backup key)
+                        <svg class="two-keys" aria-hidden="true" focusable="false"><use href="#twoKeys"/></svg>
                     </label>
                 </div>
                 <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.4rem;">
                     If your bill says "(tweaked)" next to the private key, select "Taproot (tweaked)".
                     Otherwise, select the address type that matches your bill.
                     <span style="display: block; margin-top: 0.4rem;">"SegWit (backup key)" is experimental.
-                    Select it only if your bill or the giver says so.</span>
+                    Select it only if your bill shows two keys, as pictured above, or says
+                    "SegWit (backup key)", or the giver says so.</span>
                 </div>
             </div>
 
@@ -475,8 +489,10 @@
             <!-- Below the buttons: it appears after a press and must not move them -->
             <div id="otherAddressOffer" class="hidden" style="margin-top: 1.5rem; padding-top: 1.2rem; border-top: 1px solid var(--card-border); text-align: center;">
                 <p style="font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.5rem;">
-                    <strong>Is your bill marked "SegWit (backup key)"?</strong>
-                    Then its coins are at a second address. If it is not, you do not need this.
+                    <strong>Does your bill show <span style="white-space: nowrap;">two keys
+                    <svg class="two-keys" aria-hidden="true" focusable="false"><use href="#twoKeys"/></svg></span>
+                    or the words "SegWit (backup key)"?</strong>
+                    Then its coins are at a second address. If it shows neither, you do not need this.
                 </p>
                 <p style="font-size: 0.85rem; line-height: 1.5; color: var(--text-secondary); margin-bottom: 0.9rem;">
                     If you look there, the address service learns that both addresses belong together.

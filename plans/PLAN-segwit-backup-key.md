@@ -36,7 +36,7 @@ bill would have to carry it, and a bill with a damaged QR code would need two th
 the bill. The price: whoever holds the bill can also spend as "backup", which makes the evidence weaker. It gains them nothing.
 
 **Old wallets.** An ordinary wallet that imports the key from the bill looks at its usual addresses and shows 0. The coins are not lost,
-but the recipient may think so. So the bill has to name its type in print, and the sweep page has to help (below).
+but the recipient may think so. So the bill has to mark its type in print, and the sweep page has to help (below).
 
 ## Tried before writing any code
 
@@ -53,7 +53,9 @@ Bills can hold real coins since 2027-01-02, so none of this can ever change:
 - the script with the order of its two keys, and so the address and the descriptor (point 3)
 - the backup file: the names of its fields, and their form. The recover page compares all but the warning character by character. A field
   may be added, because the page ignores those it does not know.
-- the words `SegWit (backup key)` on the bill: the sweep page must offer a choice with this name as long as such bills exist
+- the words `SegWit (backup key)` are on bills already printed, so the sweep page offers a choice with this name for ever. New bills
+  show two keys instead
+- the address `collect.byteapps.com` on bills must keep opening the sweep page
 
 `segwit_backup` belongs to the types that never change, like `segwit`, `taproot` and `taproot_tweaked`. Fixed test vectors for all
 networks protect the format, and Bitcoin Core confirms them for each network.
@@ -73,7 +75,9 @@ networks protect the format, and Bitcoin Core confirms them for each network.
    Such a bill offers this backup file and not the "Download Backup" copy of the bill's key, which would blur who spent the coins. The page still shows the
    bill's key, as it does for every bill. It does not show the backup key: that one is used through the file, and both keys side by side
    would end up in the same place, which would blur who spent the coins.
-5. **Bill**: the type is printed, exactly as `SegWit (backup key)`, because the sweep page asks for it in these words, with "Scan to take the coins." and "Other wallets show 0." under it. Its picture is reviewed.
+5. **Bill**: two overlapping keys, and "collect.byteapps.com", which opens the sweep page. The sweep page shows the same keys at
+   its choice. Bills made before this, and those of the Claude Desktop tool up to 1.5.4, say `SegWit (backup key)` instead, so the
+   choice keeps that name. Its picture is reviewed.
 6. **Which key was used**: after the sweep, a line in the README tells how to read it from the transaction. No new page.
 7. **Claude Desktop tool**: since version 1.5.3 it makes, sweeps and takes back such bills. Older versions find no coins on them.
 

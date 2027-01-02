@@ -18,7 +18,9 @@ Usage:
 import functools
 import itertools
 import json
+import math
 import pathlib
+import re
 import sys
 import tempfile
 import threading
@@ -534,6 +536,7 @@ def assert_backup_buttons(page, shown):
         assert page.is_visible(button) == (button == shown), f"{button}: wrong state"
     assert page.is_visible("#billKeyNote") == (shown == SEGWIT_BACKUP), "note: wrong state"
     assert page.is_visible("#segwitBackupNote") == (shown == BACKUP_KEY), "note of the backup key: wrong state"
+    assert page.is_visible("#segwitBackupTell") == (shown == BACKUP_KEY), "what to tell the recipient: wrong state"
 
 
 def shown_address(page):
@@ -1449,13 +1452,28 @@ WATCH_GENERATOR = """() => {
     const draw = BillGenerator.generateBillDataURL;
     BillGenerator.generateBillDataURL = (...args) => {
         window.__texts = [];
+        window.__rects = [];
+        window.__fills = [];
         window.__bills.push([args[3], args[4], args[5]]);  // type, tweaked, network
         return draw(...args);
     };
     const write = CanvasRenderingContext2D.prototype.fillText;
-    CanvasRenderingContext2D.prototype.fillText = function (text, x, ...rest) {
-        window.__texts?.push({ text, font: this.font, left: x, right: x + this.measureText(text).width });
-        return write.call(this, text, x, ...rest);
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
+        const size = this.measureText(text);
+        window.__texts?.push({ text, font: this.font, left: x, right: x + size.width,
+            top: y - size.actualBoundingBoxAscent, bottom: y + size.actualBoundingBoxDescent });
+        return write.call(this, text, x, y, ...rest);
+    };
+    const rect = CanvasRenderingContext2D.prototype.fillRect;
+    CanvasRenderingContext2D.prototype.fillRect = function (x, y, width, height) {
+        window.__rects?.push({ left: x, top: y, right: x + width, bottom: y + height });
+        return rect.call(this, x, y, width, height);
+    };
+    const fill = CanvasRenderingContext2D.prototype.fill;
+    CanvasRenderingContext2D.prototype.fill = function (...args) {
+        const { e, f } = this.getTransform();  // where a shape drawn around 0,0 is on the bill
+        window.__fills?.push({ x: e, y: f, color: this.fillStyle });
+        return fill.apply(this, args);
     };
 }"""
 
@@ -1772,8 +1790,8 @@ def bill_and_its_file(site, network):
 
 
 def test_texts_on_every_kind_of_bill(site):
-    """Only the new kind says what it is. Its address fits in the white band, its key is unchanged."""
-    note = ["SegWit (backup key)", "Scan to take the coins.", "Other wallets show 0."]
+    """Only the new kind has the two keys and the plate. Its address fits in the white band, its key is unchanged."""
+    note = ["collect.byteapps.com"]
     with site.page() as page:
         open_watched(page, site)
         kinds = (("segwit", lambda: page.click("#optSegwit")), ("segwit_backup", lambda: page.check(TICK)),
@@ -1793,9 +1811,63 @@ def test_texts_on_every_kind_of_bill(site):
             texts = [d["text"] for d in drawn]
             same = len(texts) == len(expected) and all(e in (None, t) for e, t in zip(expected, texts))
             assert same, f"{kind}: other texts on the bill"
+            # Below "PRIVATE KEY" and above the round logo, whose top is at 611
+            marked = lambda x, y: x >= 1500 and 400 <= y <= 611
+            plates = [r for r in page.evaluate("() => window.__rects") if marked(r["left"], r["top"])]
+            keys = [k["color"] for k in page.evaluate("() => window.__fills") if marked(k["x"], k["y"])]
+            if kind != "segwit_backup":
+                assert not plates and not keys, f"{kind}: has the mark of a backup key"
+            else:
+                assert keys == ["#fde5a7", "#ffffff"], "not two keys, cream under white"
+                assert len(plates) == 1, "not one plate"
+                plate = plates[0]
+                assert (plate["left"], plate["right"]) == (1525, 1809), "the plate is not as wide as the QR box"
+                assert plate["bottom"] <= 603, "the plate is too close to the logo"
+                for line in (d for d in drawn if d["text"] in note):
+                    inside = (plate["left"] + 8 <= line["left"] and line["right"] <= plate["right"] - 8
+                              and plate["top"] <= line["top"] and line["bottom"] <= plate["bottom"])
+                    assert inside, f"not inside the plate: {line['text']}"
             address = drawn[-2]
             assert 348 <= address["left"] and address["right"] <= 1149, f"{kind}: the address is too wide"
             assert ("Arial Narrow" in address["font"]) == (kind != "segwit"), f"{kind}: lettering of the address"
+
+
+def test_bills_with_a_backup_key_are_told_apart(site):
+    """New bills show two keys, printed ones say words: the sweep page names both. The generator says where to collect."""
+    with site.page() as page:
+        page.goto(f"{site.base}/sweep.html")
+        text = lambda selector: " ".join(page.locator(selector).text_content().split())
+        choice = 'label:has(input[value="segwit_backup"])'
+        assert text(choice) == "SegWit (backup key)", "the choice has another name"
+        group = text('.form-group:has(input[value="segwit_backup"])')
+        assert 'shows two keys, as pictured above, or says "SegWit (backup key)"' in group, "the hint at the choice"
+        offer = text("#otherAddressOffer")
+        assert 'show two keys or the words "SegWit (backup key)"?' in offer, "the offer of the second address"
+        for where in (choice, "#otherAddressOffer"):
+            keys = page.locator(f'{where} svg.two-keys[aria-hidden="true"] use[href="#twoKeys"]')
+            assert keys.count() == 1, f"{where}: no picture of the keys"
+        assert page.locator(f"{choice} svg.two-keys").bounding_box()["width"] >= 30, "the keys are not shown"
+        assert page.locator("symbol#twoKeys path").count() == 2, "not two keys"
+
+        paths = page.eval_on_selector_all("symbol#twoKeys path",
+                                          "all => all.map(p => [p.getAttribute('transform'), p.getAttribute('d')])")
+
+        page.goto(f"{site.base}/")
+        keys = page.evaluate("() => SEGWIT_BACKUP_MARK.keys")  # the sweep page repeats its numbers
+        shank, bow = keys["shank"], keys["bow"]
+        join = round(bow["x"] + (bow["radius"] ** 2 - shank ** 2) ** 0.5, 2)
+        for (transform, d), key in zip(paths, keys["pair"]):
+            turn = f"translate({key['dx']} {key['dy']}) rotate({math.degrees(key['angle']):.2f})"
+            point, points = [join, -shank], []
+            for axis, value in re.findall(r"([HV])(-?[\d.]+)", d):
+                point["HV".index(axis)] = float(value)
+                points.append(list(point))
+            same = transform == turn and points == keys["blade"] + [[join, shank]]
+            assert same and f"A{bow['radius']} {bow['radius']} " in d and f"A{bow['hole']} {bow['hole']} " in d, \
+                "the keys of the sweep page are not those of the bill"
+        assert "with this site's sweep page" in text("#segwitBackupOption"), "the choice does not say where to collect"
+        link = page.locator('#segwitBackupTell a[href="sweep.html"]')
+        assert link.get_attribute("target") == "_blank", "the note has no link that keeps the bill"
 
 
 # ── The backup key that was not downloaded ──────────────────────────────────
@@ -2658,6 +2730,7 @@ TESTS = [
     test_backup_key_bill_follows_the_choices_at_the_click,
     test_backup_key_bill_and_its_file,
     test_texts_on_every_kind_of_bill,
+    test_bills_with_a_backup_key_are_told_apart,
     test_unsaved_backup_key_is_asked_about_first,
     test_going_on_without_the_backup_key_makes_one_bill,
     test_after_a_download_from_the_question,

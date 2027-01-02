@@ -122,7 +122,7 @@ An ordinary SegWit bill has no second key. **Download Backup** saves `bill_priva
 
 A SegWit bill with a separate backup key. To make one, choose SegWit, then tick **Separate Backup Key**. It is off by default. The sweep and recover pages handle it, and so does the Claude Desktop tool since version 1.5.3: `generate_segwit_wallet` with `backup_key`. Older versions of the tool find no coins on such a bill.
 
-- **The bill** says "SegWit (backup key)" and opens with the sweep page, type `segwit_backup`. Its address differs from the usual SegWit address of the same key, so other wallets show 0.
+- **The bill** shows two keys and "collect.byteapps.com", which opens the sweep page; bills made before this, and those of the Claude Desktop tool up to 1.5.4, say "SegWit (backup key)" instead. It opens with the sweep page, type `segwit_backup`. Its address differs from the usual SegWit address of the same key, so other wallets show 0.
 - **The backup file**, `segwit_backup_key_<start of the address>.json`, holds the backup key and not the bill's key. Save it with **Download Backup Key**; the page does not show the key. Import it on the recover page. Whoever has the file can take the coins. The `.json` that the Claude Desktop tool saves can be imported too, but it also holds the bill's key.
 - **Which key spent the coins** shows in the transaction. Open it in a block explorer, show its details and count the items in the witness of each input:
 

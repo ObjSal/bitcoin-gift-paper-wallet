@@ -547,8 +547,8 @@
                         <strong>Separate Backup Key</strong> (Experimental)
                         <div class="info">
                             You also get a file with a second key, to take the coins back, for example if the
-                            bill is lost. <span style="color: var(--text-primary);">The recipient needs this site
-                            to collect the coins: other wallet apps show a balance of 0.</span> The transaction
+                            bill is lost. <span style="color: var(--text-primary);">The recipient collects the coins
+                            with this site's sweep page: other wallet apps show a balance of 0.</span> The transaction
                             then shows which key was used: a strong hint of who spent them, not proof.
                         </div>
                     </div>
@@ -616,7 +616,7 @@
                     <button class="download-btn" id="downloadBillKeyBtn" onclick="downloadBillKey()" aria-describedby="billKeyNote" style="display: none;">
                         Download Backup
                     </button>
-                    <button class="download-btn" id="downloadSegwitBackupBtn" onclick="downloadSegwitBackup()" aria-describedby="segwitBackupNote" style="background: var(--btc-orange); display: none;">
+                    <button class="download-btn" id="downloadSegwitBackupBtn" onclick="downloadSegwitBackup()" aria-describedby="segwitBackupNote segwitBackupTell" style="background: var(--btc-orange); display: none;">
                         Download Backup Key
                     </button>
                     <button class="new-btn" onclick="generateWallet(this)">
@@ -633,6 +633,11 @@
                     file can take the coins until the recipient moves them, so move it out of the Downloads
                     folder to somewhere safe. To take the coins back, import it on the
                     <a href="recover.html" target="_blank" rel="noopener" style="color: var(--btc-orange);">Backup Recovery page</a>.
+                </p>
+                <p class="bill-key-note" id="segwitBackupTell" style="display: none; margin-top: 0.6rem; color: var(--text-primary);">
+                    <strong>Tell the recipient:</strong> collect the coins with this site's
+                    <a href="sweep.html" target="_blank" rel="noopener" style="color: var(--btc-orange);">sweep page</a>.
+                    Other wallet apps show a balance of 0.
                 </p>
             </div>
 
@@ -1006,6 +1011,7 @@
             // With a separate backup key, a copy of the bill's key would blur who spent the coins
             document.getElementById('downloadSegwitBackupBtn').style.display = isSegwitBackup ? 'inline-flex' : 'none';
             document.getElementById('segwitBackupNote').style.display = isSegwitBackup ? 'block' : 'none';
+            document.getElementById('segwitBackupTell').style.display = isSegwitBackup ? 'block' : 'none';
 
             // Such a bill has two keys that can spend, and the page shows only one of them
             document.getElementById('oneKeyNotice').hidden = isSegwitBackup;
